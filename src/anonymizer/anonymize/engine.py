@@ -1494,6 +1494,110 @@ def _project_results_to_block(
     return local
 
 
+# Sources that may turn a surviving GLiNER span into an auto-redaction.
+# Neural layers (spaCy, LLM, GLiNER, FinBERT) must not corroborate each other.
+_GLINER_CORROBORATORS = frozenset(
+    {"pattern", "denylist", "org_stem", "person-name", "person_name"}
+)
+_GLINER_AGREE_FLOOR = 0.55
+
+
+def _source_family(source: str) -> str:
+    return (source or "").split(":", 1)[0].casefold()
+
+
+def _mark_gliner_agreement(text: str, results: list[RecognizerResult]) -> None:
+    """Stamp spaCy soft hits that a same-type GLiNER span supports.
+
+    Merge drops the lower score, and GLiNER is capped below spaCy, so the
+    agreement has to be recorded on the spaCy result before that merge.
+    """
+    from anonymizer.anonymize.ner_meta import (
+        META_GLINER_AGREE,
+        META_GLINER_RAW,
+        SPACY_SOFT_TYPES,
+        get_meta,
+        get_source,
+        is_spacy_source,
+        set_meta,
+    )
+
+    gliner_hits = [r for r in results if get_source(r) == "gliner"]
+    if not gliner_hits:
+        return
+    for spacy_hit in results:
+        if not is_spacy_source(spacy_hit) or spacy_hit.entity_type not in SPACY_SOFT_TYPES:
+            continue
+        surface_key = normalize_entity_text(text[spacy_hit.start : spacy_hit.end])
+        for other in gliner_hits:
+            if other.entity_type != spacy_hit.entity_type:
+                continue
+            raw = get_meta(other, META_GLINER_RAW)
+            try:
+                raw_score = float(raw if raw is not None else other.score)
+            except (TypeError, ValueError):
+                continue
+            if raw_score < _GLINER_AGREE_FLOOR:
+                continue
+            same_surface = (
+                normalize_entity_text(text[other.start : other.end]) == surface_key
+            )
+            overlaps = not (other.end <= spacy_hit.start or other.start >= spacy_hit.end)
+            if overlaps or same_surface:
+                set_meta(spacy_hit, **{META_GLINER_AGREE: True})
+                break
+
+
+def _apply_gliner_policy(
+    text: str,
+    results: list[RecognizerResult],
+    *,
+    auto_mode: str = "corroborate",
+    proposal_score: float = 0.55,
+) -> list[RecognizerResult]:
+    """Turn surviving GLiNER hits into proposals unless policy says otherwise."""
+    from anonymizer.anonymize.ner_meta import get_source, set_proposal
+
+    mode = (auto_mode or "corroborate").strip().casefold()
+    if mode not in {"corroborate", "always", "never"}:
+        mode = "corroborate"
+    out: list[RecognizerResult] = []
+    for hit in results:
+        if get_source(hit) != "gliner":
+            out.append(hit)
+            continue
+        if mode == "always":
+            set_proposal(hit, False)
+            out.append(hit)
+            continue
+        if mode == "never":
+            set_proposal(hit, True)
+            hit.score = min(float(hit.score), proposal_score)
+            out.append(hit)
+            continue
+        surface_key = normalize_entity_text(text[hit.start : hit.end])
+        corroborated = False
+        for other in results:
+            if other is hit:
+                continue
+            same_surface = (
+                normalize_entity_text(text[other.start : other.end]) == surface_key
+            )
+            overlaps = not (other.end <= hit.start or other.start >= hit.end)
+            if not (overlaps or same_surface):
+                continue
+            if _source_family(get_source(other)) in _GLINER_CORROBORATORS:
+                corroborated = True
+                break
+        if corroborated:
+            set_proposal(hit, False)
+        else:
+            set_proposal(hit, True)
+            hit.score = min(float(hit.score), proposal_score)
+        out.append(hit)
+    return out
+
+
 def _promote_corroborated_spacy(
     text: str,
     results: list[RecognizerResult],
@@ -1511,6 +1615,7 @@ def _promote_corroborated_spacy(
     ORG / LOCATION / CITY without the above stay proposals (news-model noise).
     """
     from anonymizer.anonymize.ner_meta import (
+        META_GLINER_AGREE,
         META_POS,
         SPACY_SOFT_TYPES,
         get_meta,
@@ -1549,7 +1654,7 @@ def _promote_corroborated_spacy(
         langs = spacy_langs.get(surface_key) or set()
         dual_spacy = len(langs) >= 2
 
-        corroborated = dual_spacy
+        corroborated = dual_spacy or bool(get_meta(r, META_GLINER_AGREE))
         if not corroborated:
             for other in results:
                 if other is r:
@@ -1881,9 +1986,10 @@ class DocumentAnonymizer:
       1. Structural patterns — IDs, plates, postcodes, URLs, legal-form morphology
       2. Heuristics — capitalisation, address shape, spaCy POS filters
       3. Neural NER — spaCy models for PERSON/ORG/LOCATION
-      4. Optional LLM — surface extraction; may use synthetic few-shot *teaching*
+      4. Optional ONNX GLiNER — person, organization, address (off by default)
+      5. Optional LLM — surface extraction; may use synthetic few-shot *teaching*
          examples in the prompt (not grepped from user documents)
-      5. User denylist/allowlist from config only
+      6. User denylist/allowlist from config only
 
     Synthetic strings in tests or LLM prompts are for teaching/regression only.
     """
@@ -1964,6 +2070,30 @@ class DocumentAnonymizer:
                 set_source(r, f"pattern:{rname}" if rname else "pattern")
         all_results.extend(pattern_hits)
 
+        # Optional ONNX GLiNER — once, when English or Finnish NER is in play.
+        passes = {p.casefold() for p in decision.nlp_passes}
+        if getattr(self.config, "use_gliner", False) and passes & {"en", "fi"}:
+            from anonymizer.anonymize.gliner_ner import gliner_entity_results
+
+            _p("GLiNER entity layer…")
+            try:
+                raw_threshold = getattr(self.config, "gliner_threshold", 0.5)
+                threshold = 0.5 if raw_threshold is None else float(raw_threshold)
+                all_results.extend(
+                    gliner_entity_results(
+                        text,
+                        entities,
+                        model=getattr(self.config, "gliner_model", "")
+                        or "urchade/gliner_multi_pii-v1",
+                        threshold=threshold,
+                        offline=bool(getattr(self.config, "offline", False)),
+                        finnish_pass="fi" in passes,
+                    )
+                )
+            except Exception as exc:
+                _p(f"GLiNER layer skipped: {exc}")
+                logger.warning("GLiNER layer skipped: %s", exc)
+
         # Optional LLM — the whole document, in overlapping chunks
         if self.config.use_llm:
             from anonymizer.anonymize.llm import chunk_text, llm_entity_results
@@ -1999,6 +2129,7 @@ class DocumentAnonymizer:
 
         lex = getattr(self.config, "lexicon", None) or builtin_lexicon()
 
+        _mark_gliner_agreement(text, all_results)
         _p("Merging entities…")
         merged = _merge_results(all_results, reg)
         merged = _retag_all_caps_org_names_to_person(text, merged)
@@ -2025,6 +2156,15 @@ class DocumentAnonymizer:
         # spaCy soft types: proposal unless corroborated (config)
         auto_mode = getattr(self.config, "spacy_auto_redact", "corroborated") or "corroborated"
         prop_score = float(getattr(self.config, "spacy_proposal_score", 0.55) or 0.55)
+        gliner_mode = (
+            getattr(self.config, "gliner_auto_redact", "corroborate") or "corroborate"
+        )
+        merged = _apply_gliner_policy(
+            text,
+            merged,
+            auto_mode=gliner_mode,
+            proposal_score=prop_score,
+        )
         merged = _promote_corroborated_spacy(
             text,
             merged,

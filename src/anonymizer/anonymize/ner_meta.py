@@ -15,6 +15,8 @@ META_SINGLE_TOKEN = "anonymizer_single_token"
 META_SPACY_LABEL = "anonymizer_spacy_label"
 META_PROPOSAL = "anonymizer_proposal"
 META_LANG = "anonymizer_lang"
+META_GLINER_RAW = "anonymizer_gliner_raw"
+META_GLINER_AGREE = "anonymizer_gliner_agree"
 
 
 def _meta(r: RecognizerResult) -> dict[str, Any]:

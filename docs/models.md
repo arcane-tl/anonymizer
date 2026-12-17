@@ -146,3 +146,14 @@ llm_model: gemma4:12b
 ```
 
 `--llm` is still required on the command line when the config sets `use_llm: true`. The model weights are downloaded by Ollama. They are not part of the app install.
+
+## Optional ONNX GLiNER
+
+GLiNER is off unless the config sets `use_gliner: true` or you pass `--gliner`. It runs `urchade/gliner_multi_pii-v1` (Apache-2.0) through Presidio's ONNX loader and only emits person, organization, and address spans for English and Finnish. Finnish IDs, phones, and plates stay on the rule recognizers. Stored scores are capped at 0.74 so a GLiNER span cannot outrank spaCy or a pattern. When the raw score is at least 0.55, a same-type overlap is recorded on the spaCy hit before merge. A GLiNER-only span is a review proposal unless a pattern, denylist, or company-stem hit agrees (`gliner_auto_redact: corroborate`). `always` auto-redacts those spans. `never` leaves them as proposals.
+
+```bash
+pip install 'anonymizer[gliner]'
+anonymize doc.pdf --gliner
+```
+
+The first online run exports `model.onnx` into `~/.cache/anonymizer/gliner/`. `--offline` does not download or export. If `gliner`, `onnxruntime`, or the ONNX files are missing, the layer logs a warning and the rest of the pipeline continues. `gliner_model` may be the hub id or a local directory that already contains `model.onnx` and `gliner_config.json`. `gliner_threshold` defaults to 0.5.

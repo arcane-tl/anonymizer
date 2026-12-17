@@ -291,6 +291,7 @@ def _build_config(
     spacy_auto_redact: str | None = None,
     debug: bool | None = None,
     quiet: bool = False,
+    gliner: bool | None = None,
 ) -> AnonymizerConfig:
     from anonymizer.anonymize.templates import (
         apply_templates_to_config,
@@ -341,6 +342,9 @@ def _build_config(
     if llm_chunk_overlap is not None:
         cfg.llm_chunk_overlap = int(llm_chunk_overlap)
     validate_llm_chunking(cfg.llm_chunk_chars, cfg.llm_chunk_overlap)
+    # Omitted flag leaves the YAML value (default false). --no-gliner forces off.
+    if gliner is not None:
+        cfg.use_gliner = bool(gliner)
     if redact_style is not None:
         cfg.redact_style = normalize_redact_style(redact_style)
     else:
@@ -415,6 +419,7 @@ def _run_pipeline(
     llm_model: str | None,
     llm_chunk_chars: int | None,
     llm_chunk_overlap: int | None,
+    gliner: bool | None,
     offline: bool,
     quiet: bool,
     verbose: bool,
@@ -466,6 +471,7 @@ def _run_pipeline(
             llm_model=llm_model,
             llm_chunk_chars=llm_chunk_chars,
             llm_chunk_overlap=llm_chunk_overlap,
+            gliner=gliner,
             redact_style=redact_style,
             output_format=output_format,
             write_text_pdf=write_text_pdf or None,
@@ -483,6 +489,7 @@ def _run_pipeline(
         raise typer.Exit(2) from exc
     if keep_headers:
         cfg.keep_headers = True
+    cfg.offline = bool(offline)
 
     from anonymizer.anonymize.debug_log import debug_enabled
 
@@ -1374,6 +1381,15 @@ def cmd_doctor() -> None:
         rows.append(("Voikko (FI)", f"check failed: {exc}", False))
         ok_all = False
 
+    # Optional ONNX name pass. A missing extra must not fail doctor.
+    try:
+        from anonymizer.anonymize.gliner_ner import gliner_status
+
+        _g_ok, g_detail = gliner_status()
+        rows.append(("GLiNER (optional)", g_detail, True))
+    except Exception as exc:
+        rows.append(("GLiNER (optional)", f"optional — {exc}", True))
+
     table = Table(show_header=True, header_style="bold")
     table.add_column("Check")
     table.add_column("Status")
@@ -2009,6 +2025,18 @@ def main(
             rich_help_panel="Advanced",
         ),
     ] = None,
+    gliner: Annotated[
+        Optional[bool],
+        typer.Option(
+            "--gliner/--no-gliner",
+            help=(
+                "Optional ONNX GLiNER pass for English and Finnish names "
+                "(person, organization, address). Off unless this flag or "
+                "use_gliner is set. A missing package or model is skipped."
+            ),
+            rich_help_panel="Advanced",
+        ),
+    ] = None,
     offline: Annotated[
         bool,
         typer.Option(
@@ -2097,6 +2125,7 @@ def main(
         llm_model=llm_model,
         llm_chunk_chars=llm_chunk_chars,
         llm_chunk_overlap=llm_chunk_overlap,
+        gliner=gliner,
         offline=offline,
         quiet=quiet,
         verbose=verbose,

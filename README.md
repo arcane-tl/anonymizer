@@ -244,6 +244,8 @@ anonymize notes.pdf --format md --out-dir ./for-llm/
 anonymize notes.pdf --format md --llm --llm-provider ollama
 ```
 
+An optional ONNX GLiNER pass (`--gliner`, or `use_gliner: true` in the config) can add English and Finnish person, organization, and address spans. It stays off unless you turn it on. Install it with `pip install 'anonymizer[gliner]'`. A missing package or model is skipped, and `--offline` does not download weights.
+
 ### 9. Mixed outputs in one pass
 
 One analysis, several artifacts: Markdown for editing, native PDF for layout, Text PDF for a clean reflow.
@@ -523,6 +525,7 @@ anonymize doc.pdf --llm --llm-provider ollama   # optional local LLM (gemma4:e4b
 | `--fail-on-native-miss` | **More options** | Exit 1 if native PDF/DOCX misses or residuals remain |
 | `--redact-letterhead-images` | **More options** | Black-box PDF header/footer logo bands |
 | `--llm` | — | Opt-in LLM layer. Local default `gemma4:e4b` (`gemma4:12b` at 16 GB+ RAM). `--offline` blocks remote xAI / non-local Ollama |
+| `--gliner` / `--no-gliner` | — | Optional ONNX GLiNER name pass (off by default). YAML `use_gliner: true` turns it on without the flag |
 | `--debug` | **More options → Debug provenance** | Review source chips + per-run findings log (`~/.local/state/anonymizer/logs/`; also `ANONYMIZER_DEBUG=1`) |
 | `--keep-headers` | — | Keep PDF running headers/footers (default: strip) |
 | `-o -` | — | Markdown on stdout (progress on stderr) |

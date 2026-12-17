@@ -209,6 +209,14 @@ class AnonymizerConfig:
     # LLM prompt budget per call. The whole document is sent in chunks.
     llm_chunk_chars: int = 12000
     llm_chunk_overlap: int = 400
+    # Optional ONNX GLiNER pass (off by default). English and Finnish names only.
+    use_gliner: bool = False
+    gliner_model: str = "urchade/gliner_multi_pii-v1"
+    gliner_threshold: float = 0.5
+    # corroborate | always | never — GLiNER-only spans are proposals by default
+    gliner_auto_redact: str = "corroborate"
+    # Set by the CLI --offline flag. Skips the GLiNER download and ONNX export.
+    offline: bool = False
     # Keep PDF running headers/footers/page marks (default: strip them)
     keep_headers: bool = False
     # placeholder = [PERSON_1] tags (default); remove = delete the span
@@ -246,6 +254,20 @@ class AnonymizerConfig:
 
 class ConfigError(ValueError):
     """User-facing failure loading or interpreting a YAML config file."""
+
+
+_GLINER_AUTO_REDACT = frozenset({"corroborate", "always", "never"})
+
+
+def validate_gliner_auto_redact(mode: str) -> str:
+    """Return a canonical gliner_auto_redact mode, or raise ConfigError."""
+    key = (mode or "").strip().casefold()
+    if key not in _GLINER_AUTO_REDACT:
+        raise ConfigError(
+            "gliner_auto_redact must be corroborate|always|never, "
+            f"got {mode!r}."
+        )
+    return key
 
 
 def validate_llm_chunking(chunk_chars: int, chunk_overlap: int) -> None:
@@ -405,6 +427,16 @@ def load_config(path: Path | None) -> AnonymizerConfig:
         if "llm_chunk_overlap" in data and data["llm_chunk_overlap"] is not None:
             cfg.llm_chunk_overlap = int(data["llm_chunk_overlap"])
         validate_llm_chunking(cfg.llm_chunk_chars, cfg.llm_chunk_overlap)
+        if "use_gliner" in data:
+            cfg.use_gliner = bool(data["use_gliner"])
+        if "gliner_model" in data and data["gliner_model"]:
+            cfg.gliner_model = str(data["gliner_model"]).strip()
+        if "gliner_threshold" in data and data["gliner_threshold"] is not None:
+            cfg.gliner_threshold = float(data["gliner_threshold"])
+        if "gliner_auto_redact" in data and data["gliner_auto_redact"]:
+            cfg.gliner_auto_redact = validate_gliner_auto_redact(
+                str(data["gliner_auto_redact"])
+            )
         if "keep_headers" in data:
             cfg.keep_headers = bool(data["keep_headers"])
         if "redact_style" in data and data["redact_style"]:

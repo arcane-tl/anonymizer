@@ -51,6 +51,10 @@ fi = [
 voikko = [
   "libvoikko>=4.3",
 ]
+# Optional ONNX name pass. Not part of the default install or the GUI freeze.
+gliner = [
+  "presidio-analyzer[gliner]>=2.2.366",
+]
 
 [project.scripts]
 anonymize = "anonymizer.cli:run"

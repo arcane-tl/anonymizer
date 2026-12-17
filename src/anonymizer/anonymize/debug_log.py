@@ -18,6 +18,7 @@ _SOURCE_FAMILY_LABELS = {
     "denylist": "deny",
     "org_stem": "stem",
     "llm": "LLM",
+    "gliner": "GLiNER",
     "user": "added",
 }
 

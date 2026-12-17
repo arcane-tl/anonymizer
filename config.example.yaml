@@ -126,3 +126,13 @@ denylist:
 # characters repeated so a name on the cut is whole in the next chunk.
 # llm_chunk_chars: 12000
 # llm_chunk_overlap: 400
+
+# Optional ONNX GLiNER pass for English and Finnish person, organization,
+# and address spans. Off unless use_gliner is true or you pass --gliner.
+# Install with: pip install 'anonymizer[gliner]'
+# The first online run writes model.onnx under ~/.cache/anonymizer/gliner/.
+# --offline does not download. A missing package or model is skipped.
+# use_gliner: false
+# gliner_model: urchade/gliner_multi_pii-v1   # or a local directory
+# gliner_threshold: 0.5
+# gliner_auto_redact: corroborate   # corroborate | always | never
