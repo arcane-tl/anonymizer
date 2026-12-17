@@ -19,6 +19,7 @@ _SOURCE_FAMILY_LABELS = {
     "org_stem": "stem",
     "llm": "LLM",
     "gliner": "GLiNER",
+    "finbert": "FinBERT",
     "user": "added",
 }
 

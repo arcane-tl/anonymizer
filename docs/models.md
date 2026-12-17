@@ -157,3 +157,40 @@ anonymize doc.pdf --gliner
 ```
 
 The first online run exports `model.onnx` into `~/.cache/anonymizer/gliner/`. `--offline` does not download or export. If `gliner`, `onnxruntime`, or the ONNX files are missing, the layer logs a warning and the rest of the pipeline continues. `gliner_model` may be the hub id or a local directory that already contains `model.onnx` and `gliner_config.json`. `gliner_threshold` defaults to 0.5.
+
+## Optional FinBERT Finnish NER
+
+The default Finnish model stays **spaCy `fi_core_news_lg`**. `Kansallisarkisto/finbert-ner` (MIT) is an opt-in backend and a benchmark, not a replacement.
+
+```yaml
+fi_ner_backend: spacy    # spacy (default) | finbert
+finbert_model: Kansallisarkisto/finbert-ner
+```
+
+```bash
+pip install 'anonymizer[finbert]'
+anonymize sopimus.pdf --fi-ner finbert
+anonymize ner-bench samples/fi samples/en
+anonymize ner-bench --json /tmp/ner-bench.json
+```
+
+`--fi-ner finbert` changes only the Finnish pass. English and Swedish stay on spaCy. The pipeline keeps PERSON, ORG, and LOC/GPE (as LOCATION), at score 0.75, source `finbert:fi`. Y-tunnus, HETU, and the other structural IDs stay on the rule recognizers. JON, FIBC, DATE, PRODUCT, and EVENT are reported by the benchmark and are not added to the redaction list.
+
+FinBERT does **not** run the spaCy POS filters. A single-token common Finnish word is still dropped when Voikko is installed. Other single-token names stay in the result list and follow the same proposal rules as spaCy (multi-token PERSON names are kept, uncorroborated ORG and LOCATION stay proposals). If transformers or the weights are missing, the run logs a warning and uses spaCy Finnish instead.
+
+`anonymize ner-bench` prints spaCy Finnish and FinBERT side by side. With no paths it reads `samples/fi` and `samples/en` from the current directory. If FinBERT is not installed it prints `finbert: unavailable: …`, still prints the spaCy section, and exits 0.
+
+### Comparison corpus
+
+These files are the 1.5.1 vs 1.5.2 comparison set. Do not treat them as extra recognizer rules.
+
+| Path | Role |
+|------|------|
+| `samples/fi/sopimus_esimerkki.md`, `hankintasopimus_testi.docx`, `hankintamuistio.pdf` | Finnish samples |
+| `samples/en/supplier_memo.md`, `service_agreement_sample.docx`, and the public PDFs in that folder | English samples |
+| `samples/README.md` | Sources and the manual commands. `samples/out/` is gitignored |
+| `tests/fixtures/contract_en.txt`, `contract_fi.txt` | Synthetic contracts |
+| `tests/contract_expected_pii.py` | Strings that must disappear (`test_contract_templates.py`) |
+| `tests/fixtures/realworld/` | Precision corpus (`SOURCES.md`, `test_realworld_precision.py`) |
+| `tests/fixtures/sample_en.docx`, `sample_en.pdf` | Extract fixtures |
+| `examples/plugins/employee_id.yaml` | Plugin sample, not a detection corpus |

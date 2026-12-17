@@ -52,6 +52,12 @@ def is_spacy_source(r: RecognizerResult) -> bool:
     return get_source(r).startswith("spacy:")
 
 
+def is_soft_ner_source(r: RecognizerResult) -> bool:
+    """spaCy and the opt-in FinBERT backend share the soft-type rules."""
+    source = get_source(r)
+    return source.startswith("spacy:") or source.startswith("finbert:")
+
+
 def is_proposal(r: RecognizerResult) -> bool:
     return bool(get_meta(r, META_PROPOSAL))
 

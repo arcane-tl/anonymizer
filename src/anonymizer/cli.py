@@ -25,6 +25,7 @@ from anonymizer.anonymize.config import (
     STANDARD_ENTITIES,
     AnonymizerConfig,
     ConfigError,
+    validate_fi_ner_backend,
     validate_llm_chunking,
     entities_for_mode,
     load_config,
@@ -112,6 +113,7 @@ _META_COMMANDS = frozenset(
         "fp-stats",
         "show-summary",
         "show-progress",
+        "ner-bench",
     }
 )
 
@@ -132,6 +134,8 @@ _OPTS_WITH_VALUE = frozenset(
         "--llm-model",
         "--llm-chunk-chars",
         "--llm-chunk-overlap",
+        "--fi-ner",
+        "--json",
         "--reject",
         "--redact-style",
         "--format",
@@ -292,6 +296,7 @@ def _build_config(
     debug: bool | None = None,
     quiet: bool = False,
     gliner: bool | None = None,
+    fi_ner: str | None = None,
 ) -> AnonymizerConfig:
     from anonymizer.anonymize.templates import (
         apply_templates_to_config,
@@ -345,6 +350,8 @@ def _build_config(
     # Omitted flag leaves the YAML value (default false). --no-gliner forces off.
     if gliner is not None:
         cfg.use_gliner = bool(gliner)
+    if fi_ner:
+        cfg.fi_ner_backend = validate_fi_ner_backend(fi_ner)
     if redact_style is not None:
         cfg.redact_style = normalize_redact_style(redact_style)
     else:
@@ -428,6 +435,7 @@ def _run_pipeline(
     spacy_map_product_to_org: bool = False,
     spacy_auto_redact: str | None = None,
     debug: bool = False,
+    fi_ner: str | None = None,
 ) -> None:
     _setup_logging(verbose)
 
@@ -483,6 +491,7 @@ def _run_pipeline(
             spacy_auto_redact=spacy_auto_redact,
             debug=True if debug else None,
             quiet=quiet,
+            fi_ner=fi_ner,
         )
     except (ConfigError, ValueError) as exc:
         console.print(f"[red]Error:[/red] {exc}")
@@ -1390,6 +1399,14 @@ def cmd_doctor() -> None:
     except Exception as exc:
         rows.append(("GLiNER (optional)", f"optional — {exc}", True))
 
+    try:
+        from anonymizer.anonymize.finbert_ner import finbert_status
+
+        _f_ok, f_detail = finbert_status()
+        rows.append(("FinBERT (optional)", f_detail, True))
+    except Exception as exc:
+        rows.append(("FinBERT (optional)", f"optional — {exc}", True))
+
     table = Table(show_header=True, header_style="bold")
     table.add_column("Check")
     table.add_column("Status")
@@ -1424,6 +1441,138 @@ def cmd_doctor() -> None:
     raise SystemExit(1)
 
 
+def _parse_ner_bench_args(rest: list[str] | None) -> tuple[list[Path], Path | None]:
+    """Split ``ner-bench`` args into input paths and an optional --json file."""
+    tokens = list(rest or [])
+    json_path: Path | None = None
+    paths: list[Path] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--json":
+            if index + 1 >= len(tokens):
+                console.print("[red]Error:[/red] --json needs a file path.")
+                raise SystemExit(2)
+            json_path = Path(tokens[index + 1])
+            index += 2
+            continue
+        if token.startswith("--json="):
+            json_path = Path(token.split("=", 1)[1])
+            index += 1
+            continue
+        if token.startswith("-"):
+            console.print(f"[red]Error:[/red] unknown ner-bench option {token}")
+            raise SystemExit(2)
+        paths.append(Path(token))
+        index += 1
+    return paths, json_path
+
+
+def cmd_ner_bench(rest: list[str] | None = None) -> None:
+    """Compare spaCy Finnish NER with FinBERT. FinBERT may be missing."""
+    import json
+    import time
+
+    from anonymizer.anonymize.engine import _spacy_ner_results
+    from anonymizer.anonymize.finbert_ner import (
+        collect_bench_files,
+        default_bench_paths,
+        finbert_benchmark_spans,
+        finbert_imports_ok,
+    )
+    from anonymizer.extract import extract_document
+
+    raw_paths, json_path = _parse_ner_bench_args(rest)
+    chosen = raw_paths or default_bench_paths()
+    try:
+        files = collect_bench_files(chosen)
+    except FileNotFoundError as exc:
+        console.print(f"[red]Error:[/red] not found: {exc}")
+        raise SystemExit(2) from exc
+    if not files:
+        console.print("[dim]No documents to benchmark.[/dim]")
+        raise SystemExit(0)
+
+    imports_ok, import_detail = finbert_imports_ok()
+    if not imports_ok:
+        console.print(f"finbert: unavailable: {import_detail}")
+
+    spacy_entities = ["PERSON", "ORG", "LOCATION", "NRP"]
+    rows: list[dict] = []
+    for path in files:
+        try:
+            text = extract_document(path, no_ocr=True).full_text()
+        except Exception as exc:
+            console.print(f"[yellow]Warning:[/yellow] {path}: {exc}")
+            rows.append({"file": str(path), "error": str(exc), "backends": []})
+            continue
+        started = time.perf_counter()
+        spacy_hits = _spacy_ner_results(text, "fi", spacy_entities)
+        spacy_seconds = time.perf_counter() - started
+        _print_bench_block(path, "spacy", spacy_seconds, text, spacy_hits)
+        file_row: dict = {
+            "file": str(path),
+            "backends": [
+                _bench_payload("spacy", spacy_seconds, text, spacy_hits, error=None)
+            ],
+        }
+        if imports_ok:
+            try:
+                started = time.perf_counter()
+                finbert_hits = finbert_benchmark_spans(text)
+                finbert_seconds = time.perf_counter() - started
+                _print_bench_block(path, "finbert", finbert_seconds, text, finbert_hits)
+                file_row["backends"].append(
+                    _bench_payload("finbert", finbert_seconds, text, finbert_hits, error=None)
+                )
+            except Exception as exc:
+                console.print(f"finbert: unavailable: {exc}")
+                file_row["backends"].append(
+                    _bench_payload("finbert", None, text, [], error=str(exc))
+                )
+        rows.append(file_row)
+
+    if json_path is not None:
+        payload = {
+            "finbert_error": None if imports_ok else import_detail,
+            "files": rows,
+        }
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        console.print(f"[dim]Wrote[/dim] {json_path}")
+    raise SystemExit(0)
+
+
+def _bench_payload(backend, seconds, text, hits, *, error) -> dict:
+    spans = []
+    for hit in hits:
+        spans.append(
+            {
+                "type": hit.entity_type,
+                "surface": text[hit.start : hit.end],
+                "start": hit.start,
+                "end": hit.end,
+                "score": round(float(hit.score), 4),
+            }
+        )
+    return {
+        "backend": backend,
+        "seconds": None if seconds is None else round(float(seconds), 4),
+        "count": len(hits),
+        "error": error,
+        "spans": spans,
+    }
+
+
+def _print_bench_block(path: Path, backend: str, seconds: float, text: str, hits) -> None:
+    console.print(f"{path}  {backend}  {seconds:.3f}s  {len(hits)}")
+    for hit in hits:
+        surface = " ".join(text[hit.start : hit.end].split())
+        console.print(
+            f"  {hit.entity_type} {surface} @{hit.start}-{hit.end} {float(hit.score):.2f}"
+        )
+
+
 def cmd_examples() -> None:
     typer.echo(
         """
@@ -1446,6 +1595,9 @@ Common commands
 
   anonymize doctor
       Check install and models
+
+  anonymize ner-bench samples/fi samples/en
+      Compare spaCy Finnish NER with optional FinBERT
 
   anonymize --list-entities
       Show what each mode redacts
@@ -1729,6 +1881,18 @@ def main(
             rich_help_panel="Common",
         ),
     ] = "auto",
+    fi_ner: Annotated[
+        Optional[str],
+        typer.Option(
+            "--fi-ner",
+            help=(
+                "Finnish NER backend: spacy (default) or finbert. "
+                "English and Swedish stay on spaCy. A missing FinBERT "
+                "install falls back to spaCy and logs a warning."
+            ),
+            rich_help_panel="Advanced",
+        ),
+    ] = None,
     config: Annotated[
         Optional[Path],
         typer.Option(
@@ -2134,6 +2298,7 @@ def main(
         spacy_map_product_to_org=spacy_product_org,
         spacy_auto_redact=spacy_auto_redact,
         debug=debug,
+        fi_ner=fi_ner,
     )
 
 
@@ -2189,6 +2354,8 @@ def _preprocess_argv(argv: list[str]) -> list[str] | None:
             cmd_show_summary(args[idx + 1 :])
         elif low == "show-progress":
             cmd_show_progress(args[idx + 1 :])
+        elif low == "ner-bench":
+            cmd_ner_bench(args[idx + 1 :])
         else:
             cmd_examples()
         return None

@@ -136,3 +136,11 @@ denylist:
 # gliner_model: urchade/gliner_multi_pii-v1   # or a local directory
 # gliner_threshold: 0.5
 # gliner_auto_redact: corroborate   # corroborate | always | never
+
+# Finnish NER. The default is spaCy fi_core_news_lg. finbert switches only
+# the Finnish pass to Kansallisarkisto/finbert-ner (MIT). English and Swedish
+# stay on spaCy. FinBERT does not run the spaCy POS filters. Install with
+# pip install 'anonymizer[finbert]'. A missing package falls back to spaCy.
+# fi_ner_backend: spacy   # spacy | finbert
+# finbert_model: Kansallisarkisto/finbert-ner
+# Compare the two on the sample corpus: anonymize ner-bench samples/fi samples/en

@@ -55,6 +55,11 @@ voikko = [
 gliner = [
   "presidio-analyzer[gliner]>=2.2.366",
 ]
+# Optional Finnish NER benchmark and opt-in backend. Not the default install.
+finbert = [
+  "transformers>=4.51.3,<5.17.0",
+  "torch>=2.2",
+]
 
 [project.scripts]
 anonymize = "anonymizer.cli:run"

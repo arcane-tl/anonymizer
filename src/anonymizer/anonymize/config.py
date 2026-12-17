@@ -217,6 +217,9 @@ class AnonymizerConfig:
     gliner_auto_redact: str = "corroborate"
     # Set by the CLI --offline flag. Skips the GLiNER download and ONNX export.
     offline: bool = False
+    # Finnish neural backend. English and Swedish stay on spaCy.
+    fi_ner_backend: str = "spacy"
+    finbert_model: str = "Kansallisarkisto/finbert-ner"
     # Keep PDF running headers/footers/page marks (default: strip them)
     keep_headers: bool = False
     # placeholder = [PERSON_1] tags (default); remove = delete the span
@@ -257,6 +260,20 @@ class ConfigError(ValueError):
 
 
 _GLINER_AUTO_REDACT = frozenset({"corroborate", "always", "never"})
+
+
+_FI_NER_BACKENDS = frozenset({"spacy", "finbert"})
+
+
+def validate_fi_ner_backend(mode: str) -> str:
+    """Return ``spacy`` or ``finbert``, or raise ConfigError."""
+    key = (mode or "").strip().casefold()
+    if key not in _FI_NER_BACKENDS:
+        raise ConfigError(
+            "fi_ner_backend must be spacy|finbert, "
+            f"got {mode!r}."
+        )
+    return key
 
 
 def validate_gliner_auto_redact(mode: str) -> str:
@@ -437,6 +454,10 @@ def load_config(path: Path | None) -> AnonymizerConfig:
             cfg.gliner_auto_redact = validate_gliner_auto_redact(
                 str(data["gliner_auto_redact"])
             )
+        if "fi_ner_backend" in data and data["fi_ner_backend"]:
+            cfg.fi_ner_backend = validate_fi_ner_backend(str(data["fi_ner_backend"]))
+        if "finbert_model" in data and data["finbert_model"]:
+            cfg.finbert_model = str(data["finbert_model"]).strip()
         if "keep_headers" in data:
             cfg.keep_headers = bool(data["keep_headers"])
         if "redact_style" in data and data["redact_style"]:

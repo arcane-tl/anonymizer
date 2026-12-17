@@ -1518,7 +1518,7 @@ def _mark_gliner_agreement(text: str, results: list[RecognizerResult]) -> None:
         SPACY_SOFT_TYPES,
         get_meta,
         get_source,
-        is_spacy_source,
+        is_soft_ner_source,
         set_meta,
     )
 
@@ -1526,7 +1526,7 @@ def _mark_gliner_agreement(text: str, results: list[RecognizerResult]) -> None:
     if not gliner_hits:
         return
     for spacy_hit in results:
-        if not is_spacy_source(spacy_hit) or spacy_hit.entity_type not in SPACY_SOFT_TYPES:
+        if not is_soft_ner_source(spacy_hit) or spacy_hit.entity_type not in SPACY_SOFT_TYPES:
             continue
         surface_key = normalize_entity_text(text[spacy_hit.start : spacy_hit.end])
         for other in gliner_hits:
@@ -1608,8 +1608,8 @@ def _promote_corroborated_spacy(
     """Mark weak spaCy soft hits as proposals unless corroborated.
 
     Auto-redact (not a proposal) when any of:
-    - non-spaCy overlap / same surface (pattern, denylist, org_stem, …)
-    - dual spaCy language agreement on the surface
+    - non-neural overlap / same surface (pattern, denylist, org_stem, …)
+    - dual soft-NER language agreement on the surface (spaCy or FinBERT)
     - PERSON with ≥2 tokens, or PERSON with contact/label neighbor context
 
     ORG / LOCATION / CITY without the above stay proposals (news-model noise).
@@ -1620,7 +1620,7 @@ def _promote_corroborated_spacy(
         SPACY_SOFT_TYPES,
         get_meta,
         get_source,
-        is_spacy_source,
+        is_soft_ner_source,
         set_proposal,
     )
 
@@ -1629,7 +1629,7 @@ def _promote_corroborated_spacy(
 
     spacy_langs: dict[str, set[str]] = {}
     for r in results:
-        if not is_spacy_source(r) or r.entity_type not in SPACY_SOFT_TYPES:
+        if not is_soft_ner_source(r) or r.entity_type not in SPACY_SOFT_TYPES:
             continue
         key = normalize_entity_text(text[r.start : r.end])
         src = get_source(r)
@@ -1639,13 +1639,13 @@ def _promote_corroborated_spacy(
     out: list[RecognizerResult] = []
     for r in results:
         if auto_mode == "never":
-            if is_spacy_source(r) and r.entity_type in SPACY_SOFT_TYPES:
+            if is_soft_ner_source(r) and r.entity_type in SPACY_SOFT_TYPES:
                 set_proposal(r, True)
                 r.score = min(float(r.score), proposal_score)
             out.append(r)
             continue
 
-        if not is_spacy_source(r) or r.entity_type not in SPACY_SOFT_TYPES:
+        if not is_soft_ner_source(r) or r.entity_type not in SPACY_SOFT_TYPES:
             out.append(r)
             continue
 
@@ -1665,8 +1665,7 @@ def _promote_corroborated_spacy(
                 overlaps = not (other.end <= r.start or other.start >= r.end)
                 if not (overlaps or same_surface):
                     continue
-                osrc = get_source(other)
-                if not osrc.startswith("spacy:"):
+                if not is_soft_ner_source(other):
                     corroborated = True
                     break
 
@@ -2035,9 +2034,34 @@ class DocumentAnonymizer:
         reg = getattr(self.config, "entity_registry", None) or builtin_entity_registry()
         model_overrides = getattr(self.config, "spacy_models", None) or {}
 
-        # Neural NER (one pass per language in nlp_passes)
+        # Neural NER (one pass per language in nlp_passes).
+        # English and Swedish stay on spaCy. Finnish can switch to FinBERT.
         map_product = bool(getattr(self.config, "spacy_map_product_to_org", False))
+        fi_backend = (
+            getattr(self.config, "fi_ner_backend", "spacy") or "spacy"
+        ).strip().casefold()
         for lang in decision.nlp_passes:
+            if lang == "fi" and fi_backend == "finbert":
+                _p("Neural NER (fi, finbert)…")
+                try:
+                    from anonymizer.anonymize.finbert_ner import finbert_entity_results
+
+                    all_results.extend(
+                        finbert_entity_results(
+                            text,
+                            entities,
+                            model=getattr(self.config, "finbert_model", "")
+                            or "Kansallisarkisto/finbert-ner",
+                            offline=bool(getattr(self.config, "offline", False)),
+                            allowlist=list(self.config.allowlist or []),
+                        )
+                    )
+                    continue
+                except Exception as exc:
+                    logger.warning(
+                        "FinBERT backend unavailable (%s); using spaCy fi.", exc
+                    )
+                    _p(f"FinBERT unavailable ({exc}); using spaCy fi…")
             _p(f"Neural NER ({lang})…")
             override = model_overrides.get(lang, "")
             all_results.extend(
