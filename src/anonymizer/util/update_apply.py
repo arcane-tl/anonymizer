@@ -31,7 +31,8 @@ _DOWNLOAD_HOSTS = frozenset(
         "release-assets.githubusercontent.com",
     }
 )
-MAX_SETUP_BYTES = 300 * 1024 * 1024
+# 1.5 GB (1.5 GiB). Anonymizer-Setup-1.5.0.exe is 691,123,489 bytes.
+MAX_SETUP_BYTES = 1536 * 1024 * 1024
 _READ_CHUNK = 64 * 1024
 # Inno Setup: 2 = user cancelled before files were copied, 5 = cancelled
 # during copy (setup rolls back by default). Other non-zero codes are failures.
@@ -199,7 +200,7 @@ def _remove_file(path: Path) -> None:
 def _content_length_allowed(headers: object) -> bool:
     """False when Content-Length is present and unusable or over the cap.
 
-    A missing length is allowed; the read loop still stops past 300 MB.
+    A missing length is allowed; the read loop still stops past 1.5 GB.
     """
     if headers is None:
         return True
@@ -234,7 +235,7 @@ def download_setup(
     """Stream ``url`` to ``dest`` and require the release asset's SHA-256.
 
     Returns False and deletes ``dest`` when the digest is missing or wrong,
-    a hop leaves the allowlist, or the body exceeds 300 MB. Never raises.
+    a hop leaves the allowlist, or the body exceeds 1.5 GB. Never raises.
     """
     expected = parse_sha256_digest(setup_sha256, allow_bare=True)
     if (
@@ -319,6 +320,13 @@ def apply_windows_update(
         # Visible wizard: no /VERYSILENT and no /SUPPRESSMSGBOXES, so the
         # user can see the installer and SmartScreen. /NORESTART avoids a
         # reboot; /DIR keeps this install's folder.
+        # The finish page starts Anonymizer once if its checkbox stays
+        # checked (the default). Do not start a second copy here. A cancel
+        # or any other failure never reaches that checkbox. Clearing the
+        # checkbox means the user does not want the app opened; this
+        # process may already have been closed so Setup can replace files
+        # (CloseApplications=yes, RestartApplications=no), so there is no
+        # reliable way to start it from here in that case.
         proc = subprocess.run(
             [
                 str(dest),
@@ -343,11 +351,6 @@ def apply_windows_update(
     finally:
         # The installer has exited (or never started). Drop the temp exe.
         _remove_file(dest)
-    exe = str(Path(app_dir) / "Anonymizer.exe")
-    try:
-        subprocess.Popen([exe], close_fds=True)  # noqa: S603
-    except OSError:
-        return fail
     return ApplyStatus("ok", html_url=html_url, version=version)
 
 

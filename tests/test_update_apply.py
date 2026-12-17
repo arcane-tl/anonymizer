@@ -54,24 +54,14 @@ _RELEASE_ASSETS = (
 )
 
 
-class _ReportedOversize(bytes):
-    """Small buffer whose len() is just over the 300 MB cap."""
-
-    def __len__(self) -> int:
-        return MAX_SETUP_BYTES + 1
-
-
 class _Response:
     def __init__(
         self,
         body: bytes,
         final_url: str,
         headers: dict[str, str] | None,
-        *,
-        chunk: object | None = None,
     ) -> None:
         self._body = body
-        self._chunk = chunk
         self._final_url = final_url
         self.headers = headers
         self.reads = 0
@@ -81,10 +71,6 @@ class _Response:
 
     def read(self, n: int = -1) -> bytes:
         self.reads += 1
-        if self._chunk is not None:
-            chunk = self._chunk
-            self._chunk = None
-            return chunk  # type: ignore[return-value]
         if n is None or n < 0:
             n = len(self._body)
         if not self._body:
@@ -216,8 +202,52 @@ def _run_apply(
     return result, launch
 
 
-def test_setup_cap_is_300_mib() -> None:
-    assert MAX_SETUP_BYTES == 300 * 1024 * 1024
+def test_setup_cap_is_one_and_a_half_gib() -> None:
+    assert MAX_SETUP_BYTES == 1536 * 1024 * 1024
+    # The old 300 MiB cap is below the published 1.5.0 setup.
+    assert 300 * 1024 * 1024 < 691_123_489 < MAX_SETUP_BYTES
+
+
+def _iss_text() -> str:
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "packaging"
+        / "windows"
+        / "installer"
+        / "anonymizer.iss"
+    )
+    return path.read_text(encoding="utf-8")
+
+
+def _run_section(iss: str) -> str:
+    after = iss.split("[Run]", 1)[1]
+    return after.split("\n[", 1)[0]
+
+
+def _finish_page_launches_by_default(cmd: list[str]) -> bool:
+    """True when Setup's own finish page will start Anonymizer once.
+
+    The shipped [Run] entry is postinstall and checked by default. skipifsilent
+    skips it only for /SILENT and /VERYSILENT, which the updater does not pass.
+    """
+    if "/SILENT" in cmd or "/VERYSILENT" in cmd:
+        return False
+    run = _run_section(_iss_text())
+    launches = [
+        line
+        for line in run.splitlines()
+        if "MyAppExeName" in line and "postinstall" in line and "unchecked" not in line
+    ]
+    return len(launches) == 1
+
+
+def _assert_visible_setup_cmd(cmd: list[str], app_dir: Path) -> None:
+    assert cmd[0].endswith(".exe")
+    assert "/NORESTART" in cmd
+    assert f"/DIR={app_dir}" in cmd
+    assert "/VERYSILENT" not in cmd
+    assert "/SUPPRESSMSGBOXES" not in cmd
+    assert "/SILENT" not in cmd
 
 
 @pytest.mark.parametrize(
@@ -391,23 +421,50 @@ def test_content_length_over_cap_does_not_run_installer(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_stream_over_300mb_does_not_run_installer(
+def test_stream_over_cap_does_not_run_installer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # Declared length is tiny. The first read reports a length over 300 MB
-    # while holding only a few real bytes, so a missing cap would hash those
-    # bytes, match, and launch.
-    response = _Response(
-        _BODY,
-        _SETUP_URL,
-        {"Content-Length": str(len(_BODY))},
-        chunk=_ReportedOversize(_BODY),
-    )
+    # Declared length is under the cap. The body is one small chunk object
+    # yielded several times, past a patched cap, so this does not allocate
+    # 1.5 GB. Without the cap the full body would match and the installer
+    # would run.
+    chunk = b"abcdefgh"
+    repeats = 5
+    cap = len(chunk) * 3
+    full = chunk * repeats
+    monkeypatch.setattr("anonymizer.util.update_apply.MAX_SETUP_BYTES", cap)
+    monkeypatch.setattr("anonymizer.util.update_apply._READ_CHUNK", len(chunk))
+
+    class _Repeat(_Response):
+        def __init__(self) -> None:
+            super().__init__(
+                b"",
+                _SETUP_URL,
+                {"Content-Length": str(len(chunk))},
+            )
+            self._left = repeats
+            self._chunk_ref = chunk
+
+        def read(self, n: int = -1) -> bytes:
+            del n
+            self.reads += 1
+            if self._left <= 0:
+                return b""
+            self._left -= 1
+            return self._chunk_ref
+
+    response = _Repeat()
     opener, state = _opener_returning(response)
-    result, launch = _run_apply(monkeypatch, tmp_path, digest=_DIGEST, opener=opener)
+    result, launch = _run_apply(
+        monkeypatch,
+        tmp_path,
+        digest=hashlib.sha256(full).hexdigest(),
+        opener=opener,
+    )
     assert result.status == "fail"
     assert state["opened"] is True
-    assert response.reads == 1
+    assert response.reads == 4
+    assert response._chunk_ref is chunk
     assert launch.run_args == []
     assert launch.popen_args == []
     assert list(tmp_path.iterdir()) == []
@@ -432,12 +489,10 @@ def test_matching_digest_runs_visible_installer(
     assert launch.saw_file is True
     assert len(launch.run_args) == 1
     cmd = launch.run_args[0]
-    assert cmd[0].endswith(".exe")
-    assert "/NORESTART" in cmd
-    assert f"/DIR={app_dir}" in cmd
-    assert "/VERYSILENT" not in cmd
-    assert "/SUPPRESSMSGBOXES" not in cmd
-    assert launch.popen_args == [[str(app_dir / "Anonymizer.exe")]]
+    _assert_visible_setup_cmd(cmd, app_dir)
+    # Setup's finish-page checkbox starts the app once. The updater must not.
+    assert launch.popen_args == []
+    assert int(_finish_page_launches_by_default(cmd)) + len(launch.popen_args) == 1
     assert list(tmp_path.iterdir()) == []
 
 
@@ -453,8 +508,27 @@ def test_content_length_at_cap_still_downloads(
     assert result.status == "ok"
     assert response.reads > 0
     assert len(launch.run_args) == 1
-    assert "/VERYSILENT" not in launch.run_args[0]
-    assert "/SUPPRESSMSGBOXES" not in launch.run_args[0]
+    _assert_visible_setup_cmd(launch.run_args[0], tmp_path / "app")
+    assert launch.popen_args == []
+
+
+def test_content_length_of_published_setup_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Anonymizer-Setup-1.5.0.exe. Header only; the body stays the tiny fixture.
+    published = 691_123_489
+    assert published <= MAX_SETUP_BYTES
+    response = _matching_response(
+        _SETUP_URL,
+        headers={"Content-Length": str(published)},
+    )
+    opener, _state = _opener_returning(response)
+    result, launch = _run_apply(monkeypatch, tmp_path, digest=_DIGEST, opener=opener)
+    assert result.status == "ok"
+    assert response.reads > 0
+    assert len(launch.run_args) == 1
+    _assert_visible_setup_cmd(launch.run_args[0], tmp_path / "app")
+    assert launch.popen_args == []
 
 
 @pytest.mark.parametrize("returncode", [2, 5])
@@ -472,8 +546,9 @@ def test_installer_cancel_does_not_start_new_app(
     assert result.status == "cancelled"
     assert "not started" in result.detail
     assert len(launch.run_args) == 1
-    assert "/NORESTART" in launch.run_args[0]
-    assert "/VERYSILENT" not in launch.run_args[0]
+    _assert_visible_setup_cmd(launch.run_args[0], tmp_path / "app")
+    # Exit 2 and 5 never reach the finish-page launch. The updater must not
+    # start the app either.
     assert launch.popen_args == []
     assert launch.saw_file is True
     assert list(tmp_path.iterdir()) == []
@@ -492,6 +567,8 @@ def test_installer_failure_does_not_start_new_app(
     )
     assert result.status == "fail"
     assert "Anonymizer-Setup-9.9.9.exe" in result.detail
+    assert len(launch.run_args) == 1
+    _assert_visible_setup_cmd(launch.run_args[0], tmp_path / "app")
     assert launch.popen_args == []
     assert list(tmp_path.iterdir()) == []
 
