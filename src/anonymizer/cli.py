@@ -25,6 +25,7 @@ from anonymizer.anonymize.config import (
     STANDARD_ENTITIES,
     AnonymizerConfig,
     ConfigError,
+    validate_llm_chunking,
     entities_for_mode,
     load_config,
     normalize_mode,
@@ -129,6 +130,8 @@ _OPTS_WITH_VALUE = frozenset(
         "--score-threshold",
         "--llm-provider",
         "--llm-model",
+        "--llm-chunk-chars",
+        "--llm-chunk-overlap",
         "--reject",
         "--redact-style",
         "--format",
@@ -275,6 +278,8 @@ def _build_config(
     llm: bool,
     llm_provider: str | None,
     llm_model: str | None,
+    llm_chunk_chars: int | None,
+    llm_chunk_overlap: int | None,
     redact_style: str | None,
     output_format: str | None = None,
     write_text_pdf: bool | None = None,
@@ -331,6 +336,11 @@ def _build_config(
         cfg.llm_provider = llm_provider
     if llm_model:
         cfg.llm_model = llm_model
+    if llm_chunk_chars is not None:
+        cfg.llm_chunk_chars = int(llm_chunk_chars)
+    if llm_chunk_overlap is not None:
+        cfg.llm_chunk_overlap = int(llm_chunk_overlap)
+    validate_llm_chunking(cfg.llm_chunk_chars, cfg.llm_chunk_overlap)
     if redact_style is not None:
         cfg.redact_style = normalize_redact_style(redact_style)
     else:
@@ -403,6 +413,8 @@ def _run_pipeline(
     llm: bool,
     llm_provider: str | None,
     llm_model: str | None,
+    llm_chunk_chars: int | None,
+    llm_chunk_overlap: int | None,
     offline: bool,
     quiet: bool,
     verbose: bool,
@@ -452,6 +464,8 @@ def _run_pipeline(
             llm=llm,
             llm_provider=llm_provider,
             llm_model=llm_model,
+            llm_chunk_chars=llm_chunk_chars,
+            llm_chunk_overlap=llm_chunk_overlap,
             redact_style=redact_style,
             output_format=output_format,
             write_text_pdf=write_text_pdf or None,
@@ -1975,6 +1989,22 @@ def main(
             rich_help_panel="Advanced",
         ),
     ] = None,
+    llm_chunk_chars: Annotated[
+        Optional[int],
+        typer.Option(
+            "--llm-chunk-chars",
+            help="Max characters per LLM call (default 12000). The whole document is sent.",
+            rich_help_panel="Advanced",
+        ),
+    ] = None,
+    llm_chunk_overlap: Annotated[
+        Optional[int],
+        typer.Option(
+            "--llm-chunk-overlap",
+            help="Characters repeated between LLM chunks (default 400).",
+            rich_help_panel="Advanced",
+        ),
+    ] = None,
     offline: Annotated[
         bool,
         typer.Option(
@@ -2061,6 +2091,8 @@ def main(
         llm=llm,
         llm_provider=llm_provider,
         llm_model=llm_model,
+        llm_chunk_chars=llm_chunk_chars,
+        llm_chunk_overlap=llm_chunk_overlap,
         offline=offline,
         quiet=quiet,
         verbose=verbose,

@@ -206,6 +206,9 @@ class AnonymizerConfig:
     llm_provider: str = "ollama"  # ollama | xai | off
     llm_model: str | None = None
     ollama_url: str = "http://127.0.0.1:11434"
+    # LLM prompt budget per call. The whole document is sent in chunks.
+    llm_chunk_chars: int = 12000
+    llm_chunk_overlap: int = 400
     # Keep PDF running headers/footers/page marks (default: strip them)
     keep_headers: bool = False
     # placeholder = [PERSON_1] tags (default); remove = delete the span
@@ -243,6 +246,23 @@ class AnonymizerConfig:
 
 class ConfigError(ValueError):
     """User-facing failure loading or interpreting a YAML config file."""
+
+
+def validate_llm_chunking(chunk_chars: int, chunk_overlap: int) -> None:
+    """Reject chunk settings that would truncate or stall the LLM pass."""
+    if chunk_chars < 1000:
+        raise ConfigError(
+            f"llm_chunk_chars must be at least 1000, got {chunk_chars}."
+        )
+    if chunk_overlap < 0:
+        raise ConfigError(
+            f"llm_chunk_overlap must be zero or positive, got {chunk_overlap}."
+        )
+    if chunk_overlap >= chunk_chars:
+        raise ConfigError(
+            f"llm_chunk_overlap ({chunk_overlap}) must be smaller than "
+            f"llm_chunk_chars ({chunk_chars})."
+        )
 
 
 def _format_yaml_error(path: Path, exc: yaml.YAMLError) -> str:
@@ -380,6 +400,11 @@ def load_config(path: Path | None) -> AnonymizerConfig:
             cfg.llm_model = str(data["llm_model"]) if data["llm_model"] else None
         if "ollama_url" in data and data["ollama_url"]:
             cfg.ollama_url = str(data["ollama_url"])
+        if "llm_chunk_chars" in data and data["llm_chunk_chars"] is not None:
+            cfg.llm_chunk_chars = int(data["llm_chunk_chars"])
+        if "llm_chunk_overlap" in data and data["llm_chunk_overlap"] is not None:
+            cfg.llm_chunk_overlap = int(data["llm_chunk_overlap"])
+        validate_llm_chunking(cfg.llm_chunk_chars, cfg.llm_chunk_overlap)
         if "keep_headers" in data:
             cfg.keep_headers = bool(data["keep_headers"])
         if "redact_style" in data and data["redact_style"]:

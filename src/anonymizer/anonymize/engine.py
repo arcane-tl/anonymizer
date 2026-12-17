@@ -1964,12 +1964,17 @@ class DocumentAnonymizer:
                 set_source(r, f"pattern:{rname}" if rname else "pattern")
         all_results.extend(pattern_hits)
 
-        # Optional LLM
+        # Optional LLM — the whole document, in overlapping chunks
         if self.config.use_llm:
-            _p(f"LLM entity layer ({self.config.llm_provider})…")
-            try:
-                from anonymizer.anonymize.llm import llm_entity_results
+            from anonymizer.anonymize.llm import chunk_text, llm_entity_results
 
+            chunk_chars = int(getattr(self.config, "llm_chunk_chars", 12000) or 12000)
+            chunk_overlap = int(getattr(self.config, "llm_chunk_overlap", 400) or 0)
+            n_chunks = len(
+                chunk_text(text, max_chars=chunk_chars, overlap=chunk_overlap)
+            )
+            _p(f"LLM entity layer ({self.config.llm_provider}, {n_chunks} chunks)…")
+            try:
                 all_results.extend(
                     llm_entity_results(
                         text,
@@ -1977,6 +1982,8 @@ class DocumentAnonymizer:
                         provider=self.config.llm_provider,
                         model=self.config.llm_model,
                         ollama_url=self.config.ollama_url,
+                        chunk_chars=chunk_chars,
+                        chunk_overlap=chunk_overlap,
                     )
                 )
             except Exception as exc:

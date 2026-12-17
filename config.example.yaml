@@ -115,3 +115,8 @@ denylist:
 # llm_provider: ollama   # or xai (remote — sends document text to api.x.ai)
 # llm_model: llama3.2
 # ollama_url: http://127.0.0.1:11434   # non-loopback warned; blocked with --offline
+# The LLM sees the whole document. Each call gets at most llm_chunk_chars
+# characters, split on a paragraph, line, or sentence, with llm_chunk_overlap
+# characters repeated so a name on the cut is whole in the next chunk.
+# llm_chunk_chars: 12000
+# llm_chunk_overlap: 400
