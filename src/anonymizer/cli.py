@@ -1985,7 +1985,11 @@ def main(
         Optional[str],
         typer.Option(
             "--llm-model",
-            help="Model name override.",
+            help=(
+                "Model name override. Ollama default is gemma4:e4b; "
+                "gemma4:12b suits machines with 16 GB of RAM or more. "
+                "xAI default stays grok-4.5."
+            ),
             rich_help_panel="Advanced",
         ),
     ] = None,

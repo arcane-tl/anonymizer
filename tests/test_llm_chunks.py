@@ -9,9 +9,12 @@ import pytest
 
 from anonymizer.anonymize.config import AnonymizerConfig, ConfigError, load_config
 from anonymizer.anonymize.llm import (
+    DEFAULT_OLLAMA_MODEL,
+    DEFAULT_XAI_MODEL,
     chunk_text,
     dedupe_llm_results,
     llm_entity_results,
+    resolve_llm_model,
 )
 from anonymizer.anonymize.ner_meta import get_source
 from presidio_analyzer import RecognizerResult
@@ -54,7 +57,7 @@ def test_paragraph_past_budget_is_included(monkeypatch: pytest.MonkeyPatch) -> N
         return "[]"
 
     monkeypatch.setattr("anonymizer.anonymize.llm._call_ollama", fake)
-    hits = llm_entity_results(text, ["PERSON"], provider="ollama", model="llama3.2")
+    hits = llm_entity_results(text, ["PERSON"], provider="ollama", model="gemma4:e4b")
     assert any(seen)
     assert len(hits) == 1
     assert hits[0].start > 12000
@@ -78,7 +81,7 @@ def test_name_straddling_hard_cut_maps_to_document_offset(
 
     monkeypatch.setattr("anonymizer.anonymize.llm._call_ollama", fake)
     hits = llm_entity_results(
-        text, ["PERSON"], provider="ollama", model="llama3.2", chunk_overlap=400
+        text, ["PERSON"], provider="ollama", model="gemma4:e4b", chunk_overlap=400
     )
     assert len(hits) == 1
     assert hits[0].start == 11990
@@ -187,6 +190,54 @@ def test_yaml_rejects_bad_chunk_settings(tmp_path: Path) -> None:
     path.write_text("llm_chunk_overlap: 12000\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(path)
+
+
+def test_ollama_default_is_gemma4_e4b(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANONYMIZER_LLM_MODEL", raising=False)
+    seen: dict[str, str] = {}
+
+    def fake(prompt: str, model: str, base_url: str) -> str:
+        del prompt, base_url
+        seen["model"] = model
+        return "[]"
+
+    monkeypatch.setattr("anonymizer.anonymize.llm._call_ollama", fake)
+    llm_entity_results("Hello Maija.", ["PERSON"], provider="ollama", model=None)
+    assert seen["model"] == "gemma4:e4b"
+    assert DEFAULT_OLLAMA_MODEL == "gemma4:e4b"
+
+
+def test_env_and_explicit_model_override_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANONYMIZER_LLM_MODEL", "gemma4:12b")
+    assert resolve_llm_model("ollama", None) == "gemma4:12b"
+    assert resolve_llm_model("ollama", "gemma4:e4b") == "gemma4:e4b"
+    seen: dict[str, str] = {}
+
+    def fake(prompt: str, model: str, base_url: str) -> str:
+        del prompt, base_url
+        seen["model"] = model
+        return "[]"
+
+    monkeypatch.setattr("anonymizer.anonymize.llm._call_ollama", fake)
+    llm_entity_results("Hello Maija.", ["PERSON"], provider="ollama", model="gemma4:12b")
+    assert seen["model"] == "gemma4:12b"
+
+
+def test_xai_default_stays_grok(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANONYMIZER_LLM_MODEL", raising=False)
+    seen: dict[str, str] = {}
+
+    def fake(prompt: str, model: str) -> str:
+        del prompt
+        seen["model"] = model
+        return "[]"
+
+    monkeypatch.setattr("anonymizer.anonymize.llm._call_xai", fake)
+    llm_entity_results("Hello Maija.", ["PERSON"], provider="xai", model=None)
+    assert seen["model"] == "grok-4.5"
+    assert DEFAULT_XAI_MODEL == "grok-4.5"
 
 
 def test_default_chunk_fields() -> None:

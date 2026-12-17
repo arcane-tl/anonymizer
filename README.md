@@ -510,7 +510,7 @@ anonymize doc.pdf --config config.yaml    # mode, templates, …
 anonymize templates                       # list allow/deny packs
 anonymize doc.pdf --template fi-field-labels,my-company
 anonymize doc.pdf --review --learn-to my-company
-anonymize doc.pdf --llm --llm-provider ollama   # optional local LLM layer
+anonymize doc.pdf --llm --llm-provider ollama   # optional local LLM (gemma4:e4b)
 ```
 
 | Flag | GUI counterpart | Role |
@@ -522,7 +522,7 @@ anonymize doc.pdf --llm --llm-provider ollama   # optional local LLM layer
 | `--format` | **Save as** ticks | `md` / `source` / `pdf` (comma list). Source on plain text → Markdown. Compat: `both`=`md,source`, `all`=`md,source,pdf`. |
 | `--fail-on-native-miss` | **More options** | Exit 1 if native PDF/DOCX misses or residuals remain |
 | `--redact-letterhead-images` | **More options** | Black-box PDF header/footer logo bands |
-| `--llm` | — | Opt-in LLM layer (`--offline` blocks remote xAI / non-local Ollama) |
+| `--llm` | — | Opt-in LLM layer. Local default `gemma4:e4b` (`gemma4:12b` at 16 GB+ RAM). `--offline` blocks remote xAI / non-local Ollama |
 | `--debug` | **More options → Debug provenance** | Review source chips + per-run findings log (`~/.local/state/anonymizer/logs/`; also `ANONYMIZER_DEBUG=1`) |
 | `--keep-headers` | — | Keep PDF running headers/footers (default: strip) |
 | `-o -` | — | Markdown on stdout (progress on stderr) |

@@ -113,7 +113,13 @@ denylist:
 # (prevents surprise remote sends from shared configs).
 # use_llm: false
 # llm_provider: ollama   # or xai (remote — sends document text to api.x.ai)
-# llm_model: llama3.2
+# Local Ollama default is gemma4:e4b. On a machine with 16 GB of RAM or more,
+# gemma4:12b is the higher-quality tag:
+#   ollama pull gemma4:e4b
+#   ollama pull gemma4:12b
+# llm_model: gemma4:e4b
+# llm_model: gemma4:12b
+# Remote xAI stays grok-4.5 unless llm_model or ANONYMIZER_LLM_MODEL is set.
 # ollama_url: http://127.0.0.1:11434   # non-loopback warned; blocked with --offline
 # The LLM sees the whole document. Each call gets at most llm_chunk_chars
 # characters, split on a paragraph, line, or sentence, with llm_chunk_overlap

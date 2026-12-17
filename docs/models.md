@@ -128,3 +128,21 @@ IDs and form patterns work the same on all sizes. For more detail on custom enti
 ```
 
 Or only re-download models with `python -m anonymizer.install_models …` as above (preferred).
+
+## Optional local LLM (Ollama)
+
+The LLM layer is off unless you pass `--llm`. The local provider is Ollama. The default tag is **`gemma4:e4b`**. On a machine with 16 GB of RAM or more, **`gemma4:12b`** is the higher-quality tag. The remote xAI provider is unchanged and still defaults to `grok-4.5`.
+
+```bash
+ollama pull gemma4:e4b
+ollama pull gemma4:12b    # 16 GB RAM or more
+anonymize doc.pdf --llm --llm-provider ollama
+anonymize doc.pdf --llm --llm-provider ollama --llm-model gemma4:12b
+```
+
+```yaml
+llm_provider: ollama
+llm_model: gemma4:12b
+```
+
+`--llm` is still required on the command line when the config sets `use_llm: true`. The model weights are downloaded by Ollama. They are not part of the app install.

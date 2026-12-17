@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LLM_CHUNK_CHARS = 12000
 DEFAULT_LLM_CHUNK_OVERLAP = 400
+DEFAULT_OLLAMA_MODEL = "gemma4:e4b"
+DEFAULT_XAI_MODEL = "grok-4.5"
 
 _LLM_ENTITY_MAP = {
     "PERSON": "PERSON",
@@ -322,6 +324,18 @@ def _call_xai(prompt: str, model: str) -> str:
     return resp.choices[0].message.content or "[]"
 
 
+def resolve_llm_model(provider: str, model: str | None) -> str:
+    """Explicit model, then ANONYMIZER_LLM_MODEL, then the provider default."""
+    if model and str(model).strip():
+        return str(model).strip()
+    env = (os.environ.get("ANONYMIZER_LLM_MODEL") or "").strip()
+    if env:
+        return env
+    if (provider or "").lower().strip() == "xai":
+        return DEFAULT_XAI_MODEL
+    return DEFAULT_OLLAMA_MODEL
+
+
 def is_loopback_url(url: str) -> bool:
     """True if URL host is localhost / 127.0.0.1 / ::1 (offline-safe Ollama)."""
     from urllib.parse import urlparse
@@ -403,14 +417,13 @@ def llm_entity_results(
     for chunk in chunk_text(text, max_chars=chunk_chars, overlap=chunk_overlap):
         prompt = _build_prompt(chunk.text, ask_types)
         try:
+            resolved = resolve_llm_model(provider, model)
             if provider == "xai":
-                raw = _call_xai(
-                    prompt, model or os.environ.get("ANONYMIZER_LLM_MODEL", "grok-4.5")
-                )
+                raw = _call_xai(prompt, resolved)
             elif provider == "ollama":
                 raw = _call_ollama(
                     prompt,
-                    model or os.environ.get("ANONYMIZER_LLM_MODEL", "llama3.2"),
+                    resolved,
                     ollama_url,
                 )
             else:
