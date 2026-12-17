@@ -70,7 +70,10 @@ def is_allowed_release_url(url: str) -> bool:
 
     Host must be exactly ``github.com`` (no lookalike, no userinfo, no
     non-default port). The path must sit under
-    ``/arcane-tl/anonymizer/releases/``.
+    ``/arcane-tl/anonymizer/releases/`` with no ``.`` or ``..`` segment.
+    ``urlsplit`` leaves the path percent-encoded, so any ``%`` is rejected
+    before that check. Real release links have none; ``%2e``, ``%2f``, and
+    double-encoded ``%252e`` would otherwise resolve outside this tree.
     """
     if any(ch.isspace() for ch in url) or "\\" in url:
         return False
@@ -84,9 +87,13 @@ def is_allowed_release_url(url: str) -> bool:
     if parsed.port not in (None, 443):
         return False
     path = parsed.path or ""
+    # Encoded dots, slashes, and double-encoding (%252e) all still contain "%".
+    if "%" in path:
+        return False
+    path = urllib.parse.unquote(path)
     if not path.startswith(_RELEASE_PATH_PREFIX):
         return False
-    if ".." in path.split("/"):
+    if any(segment in {".", ".."} for segment in path.split("/")):
         return False
     return True
 

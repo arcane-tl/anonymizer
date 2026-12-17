@@ -78,6 +78,11 @@ def test_notice_includes_windows_setup_asset() -> None:
         "https://github.com/arcane-tl/anonymizer/releases/download/v9.9.9/other.exe",
         version,
     )
+    assert not is_allowed_setup_url(
+        "https://github.com/arcane-tl/anonymizer/releases/%2e%2e/download/"
+        f"v{version}/Anonymizer-Setup-{version}.exe",
+        version,
+    )
     notice = notice_from_payload(
         {
             "tag_name": "v9.9.9",
@@ -135,6 +140,7 @@ def test_notice_from_payload_rejects(payload: object) -> None:
 _GOOD_RELEASE_URLS = [
     "https://github.com/arcane-tl/anonymizer/releases/tag/v9.9.9",
     "https://github.com/arcane-tl/anonymizer/releases/latest",
+    "https://github.com/arcane-tl/anonymizer/releases/tag/v1.5.1",
     "https://github.com/arcane-tl/anonymizer/releases/tag/v1.5.2",
     "https://GitHub.com/arcane-tl/anonymizer/releases/tag/v9.9.9",
     "https://github.com:443/arcane-tl/anonymizer/releases/tag/v9.9.9",
@@ -153,6 +159,13 @@ _BAD_RELEASE_URLS = [
     "https://github.com/arcane-tl/anonymizer/issues/1",
     "https://github.com/arcane-tl/anonymizer/releases-evil/tag/v9.9.9",
     "https://github.com/arcane-tl/anonymizer/releases/../../../evil",
+    "https://github.com/arcane-tl/anonymizer/releases/%2e%2e/%2e%2e/%2e%2e/evil/phish",
+    "https://github.com/arcane-tl/anonymizer/releases/%2E%2E/evil",
+    "https://github.com/arcane-tl/anonymizer/releases/.%2e/evil",
+    "https://github.com/arcane-tl/anonymizer/releases/%2e./evil",
+    "https://github.com/arcane-tl/anonymizer/releases/%252e%252e/evil",
+    "https://github.com/arcane-tl/anonymizer/releases/%2f../evil",
+    "https://github.com/arcane-tl/anonymizer/releases/download%2f..%2f..%2fevil",
 ]
 
 
