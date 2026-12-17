@@ -22,6 +22,7 @@ from anonymizer.util.update_check import (
     is_newer_stable,
     main,
     notice_from_payload,
+    parse_sha256_digest,
     parse_stable_version,
 )
 
@@ -96,6 +97,7 @@ def test_notice_includes_windows_setup_asset() -> None:
     )
     assert notice is not None
     assert notice.setup_url == url
+    assert notice.setup_sha256 is None
 
 
 def test_notice_from_payload_newer() -> None:
@@ -325,7 +327,12 @@ def test_main_prints_notice(
     assert main([]) == 0
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
-    assert payload == {"version": "9.9.9", "html_url": _NEWER_URL, "setup_url": ""}
+    assert payload == {
+        "version": "9.9.9",
+        "html_url": _NEWER_URL,
+        "setup_url": "",
+        "setup_sha256": None,
+    }
     assert captured.err == ""
 
 
@@ -338,3 +345,93 @@ def test_main_disable_prints_nothing(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+_SETUP_URL = (
+    "https://github.com/arcane-tl/anonymizer/releases/download/"
+    "v9.9.9/Anonymizer-Setup-9.9.9.exe"
+)
+_DIGEST_HEX = "ab" * 32
+
+
+def _payload_with_setup(**asset_fields: object) -> dict[str, object]:
+    asset: dict[str, object] = {
+        "name": "Anonymizer-Setup-9.9.9.exe",
+        "browser_download_url": _SETUP_URL,
+    }
+    asset.update(asset_fields)
+    return {
+        "tag_name": "v9.9.9",
+        "html_url": _NEWER_URL,
+        "assets": [
+            {
+                "name": "Anonymizer-Setup-9.9.8.exe",
+                "browser_download_url": "https://example.invalid/other.exe",
+                "digest": "sha256:" + ("cd" * 32),
+            },
+            asset,
+        ],
+    }
+
+
+def test_notice_stores_lowercase_sha256() -> None:
+    notice = notice_from_payload(
+        _payload_with_setup(digest="SHA256:" + _DIGEST_HEX.upper()),
+        _CURRENT,
+    )
+    assert notice is not None
+    assert notice.setup_url == _SETUP_URL
+    assert notice.setup_sha256 == _DIGEST_HEX
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        None,
+        "",
+        "md5:" + ("ab" * 16),
+        "sha1:" + ("ab" * 32),
+        "sha256:" + ("ab" * 31),
+        "sha256:" + ("ab" * 32) + "aa",
+        "sha256:" + ("gg" * 32),
+        "sha256:" + _DIGEST_HEX + "\n",
+        " " + "sha256:" + _DIGEST_HEX,
+        _DIGEST_HEX,
+        {"sha256": _DIGEST_HEX},
+    ],
+)
+def test_notice_digest_missing_or_malformed_is_none(digest: object) -> None:
+    notice = notice_from_payload(_payload_with_setup(digest=digest), _CURRENT)
+    assert notice is not None
+    assert notice.setup_url == _SETUP_URL
+    assert notice.setup_sha256 is None
+
+
+def test_parse_sha256_digest_rejects_api_shape_without_prefix() -> None:
+    assert parse_sha256_digest(_DIGEST_HEX) is None
+    assert parse_sha256_digest(_DIGEST_HEX, allow_bare=True) == _DIGEST_HEX
+
+
+def test_check_for_update_carries_setup_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENV_OVERRIDE, raising=False)
+    monkeypatch.delenv(ENV_DISABLE, raising=False)
+    body = json.dumps(_payload_with_setup(digest="sha256:" + _DIGEST_HEX)).encode()
+    with patch("urllib.request.urlopen", return_value=_FakeResponse(body)):
+        notice = check_for_update(_CURRENT)
+    assert notice is not None
+    assert notice.setup_sha256 == _DIGEST_HEX
+    assert notice.setup_url == _SETUP_URL
+
+
+def test_main_prints_setup_digest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(
+        ENV_OVERRIDE,
+        json.dumps(_payload_with_setup(digest="sha256:" + _DIGEST_HEX)),
+    )
+    monkeypatch.delenv(ENV_DISABLE, raising=False)
+    assert main([]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["setup_sha256"] == _DIGEST_HEX
+    assert payload["setup_url"] == _SETUP_URL

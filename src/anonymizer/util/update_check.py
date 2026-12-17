@@ -34,6 +34,11 @@ _USER_AGENT = "anonymizer-update-check"
 _RELEASE_HOST = "github.com"
 _RELEASE_PATH_PREFIX = "/arcane-tl/anonymizer/releases/"
 _SETUP_NAME = "Anonymizer-Setup-{version}.exe"
+# GitHub assets[].digest is "sha256:" plus 64 hex digits. \Z so a trailing
+# newline cannot slip through ($ would). Algorithm case is ignored; hex is not
+# widened by that flag.
+_SHA256_PREFIXED = re.compile(r"\A(?i:sha256):([0-9a-fA-F]{64})\Z")
+_SHA256_BARE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 
 
 @dataclass(frozen=True)
@@ -43,6 +48,9 @@ class UpdateNotice:
     version: str
     html_url: str
     setup_url: str = ""
+    # Lowercase hex of the Windows Setup asset, or None when the release
+    # omitted it or the value was not a sha256 digest. Apply must refuse None.
+    setup_sha256: str | None = None
 
 
 def parse_stable_version(raw: str) -> tuple[int, int, int] | None:
@@ -107,19 +115,46 @@ def is_allowed_setup_url(url: str, version: str) -> bool:
     return parsed.path == expected
 
 
+def parse_sha256_digest(raw: object, *, allow_bare: bool = False) -> str | None:
+    """Return lowercase sha256 hex, or None when *raw* is missing or invalid.
+
+    Release assets use ``sha256:`` and exactly 64 hex digits. The algorithm
+    name and the hex are case-insensitive. The bare 64-hex form is accepted
+    only for a value this module already stored on ``UpdateNotice``.
+    """
+    if not isinstance(raw, str):
+        return None
+    prefixed = _SHA256_PREFIXED.fullmatch(raw)
+    if prefixed is not None:
+        return prefixed.group(1).lower()
+    if allow_bare and _SHA256_BARE.fullmatch(raw) is not None:
+        return raw.lower()
+    return None
+
+
 def setup_download_url(payload: dict, version: str) -> str:
     """Return the Windows Setup asset URL, or ``""``."""
+    url, _digest = _setup_asset(payload, version)
+    return url
+
+
+def _setup_asset(payload: dict, version: str) -> tuple[str, str | None]:
+    """Return ``(url, sha256 hex)`` for the Windows Setup asset.
+
+    The digest is None when that asset omits ``digest`` or the value is not
+    ``sha256:`` plus 64 hex digits. A digest on a different asset is ignored.
+    """
     assets = payload.get("assets")
     if not isinstance(assets, list):
-        return ""
+        return "", None
     wanted = _SETUP_NAME.format(version=version)
     for asset in assets:
         if not isinstance(asset, dict) or asset.get("name") != wanted:
             continue
         url = asset.get("browser_download_url")
         if isinstance(url, str) and is_allowed_setup_url(url, version):
-            return url
-    return ""
+            return url, parse_sha256_digest(asset.get("digest"))
+    return "", None
 
 
 def notice_from_payload(payload: object, current: str) -> UpdateNotice | None:
@@ -139,8 +174,13 @@ def notice_from_payload(payload: object, current: str) -> UpdateNotice | None:
         return None
     major, minor, patch = parts
     version = f"{major}.{minor}.{patch}"
-    setup = setup_download_url(payload, version) if isinstance(payload, dict) else ""
-    return UpdateNotice(version=version, html_url=url, setup_url=setup)
+    setup, digest = _setup_asset(payload, version)
+    return UpdateNotice(
+        version=version,
+        html_url=url,
+        setup_url=setup,
+        setup_sha256=digest,
+    )
 
 
 def update_check_disabled() -> bool:
@@ -211,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                     "version": notice.version,
                     "html_url": notice.html_url,
                     "setup_url": notice.setup_url,
+                    "setup_sha256": notice.setup_sha256,
                 }
             )
             + "\n"
