@@ -58,11 +58,13 @@ RES="$STAGE/Contents/Resources"
 mkdir -p "$RES"
 cp "$HERE/run-anonymize.sh" "$RES/run-anonymize.sh"
 chmod +x "$RES/run-anonymize.sh"
-# templates-io.sh: native Templates panel (Python bridge). lists-io.sh is no
-# longer bundled (legacy allow/deny UI removed; config still via templates_io).
-if [[ -f "$HERE/templates-io.sh" ]]; then
+# templates-io.sh: native Templates panel (Python bridge). It sources
+# resolve-python.sh from the same Resources directory ($HERE inside the .app).
+# lists-io.sh is not bundled (legacy allow/deny UI removed).
+if [[ -f "$HERE/templates-io.sh" && -f "$HERE/resolve-python.sh" ]]; then
   cp "$HERE/templates-io.sh" "$RES/templates-io.sh"
-  chmod +x "$RES/templates-io.sh"
+  cp "$HERE/resolve-python.sh" "$RES/resolve-python.sh"
+  chmod +x "$RES/templates-io.sh" "$RES/resolve-python.sh"
 fi
 
 # Canonical version from pyproject.toml (or ANONYMIZER_VERSION override)

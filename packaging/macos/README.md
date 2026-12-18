@@ -169,6 +169,6 @@ rm -rf ~/Applications/Anonymizer.app /Applications/Anonymizer.app
 ## Developer notes
 
 - Rebuild after AppleScript changes: `./packaging/macos/install-app.sh`
-- Helper tests: `pytest tests/test_macos_run_anonymize.py`
+- Helper tests: `pytest tests/test_macos_run_anonymize.py tests/test_macos_templates_io.py`
 - Do not commit the built `.app`
 - Always re-codesign **after** Info.plist / icon edits (install-app does this; release-app reseals with Developer ID)
