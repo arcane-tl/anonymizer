@@ -2666,6 +2666,7 @@ class OptionsApp(tk.Tk):
                         version=notice.version,
                         html_url=notice.html_url,
                         app_dir=str(Path(sys.executable).resolve().parent),
+                        setup_sha256=notice.setup_sha256,
                     )
                 elif sys.platform == "darwin":
                     result = apply_mac_update(
