@@ -104,6 +104,10 @@ When **Review findings before saving** is checked, Start runs analysis then open
 
 After Review (or a non-Review run), a detached **run summary** window appears (Review dark theme): entity chips, one row per output with **Open** / **Reveal**, plus Save summary… / Done.
 
+### Updates
+
+At startup the app checks GitHub for a newer release and shows a **"New version X available!"** banner with an **Update** button. Homebrew installs run `brew upgrade anonymizer anonymizer-app` and relaunch; other installs open the GitHub release page. Silent when offline. Opt out with `ANONYMIZER_DISABLE_UPDATE_CHECK=1` (CLI/env launches only; Finder-launched apps do not see env vars).
+
 ## How it works
 
 | Piece | Role |
@@ -129,7 +133,7 @@ xcrun notarytool store-credentials anonymizer-notary \
   --issuer XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
 
 # Build → sign → notarize → staple → dist/Anonymizer-VERSION.zip
-./packaging/macos/release-app.sh --version 1.4.0
+./packaging/macos/release-app.sh --version 1.5.1
 # or omit --version to use pyproject.toml via scripts/version.sh
 ```
 
@@ -152,7 +156,7 @@ After release:
 | Symptom | Fix |
 |---------|-----|
 | can’t find anonymize | Install CLI; `anonymize doctor` |
-| **“Anonymizer is damaged…”** | `brew reinstall --cask anonymizer-app`. Interim: `xattr -cr /Applications/Anonymizer.app` then right-click → Open |
+| **“Anonymizer is damaged…”** | `brew reinstall --cask anonymizer-app`. Published releases are Developer ID signed and Apple notarized; `xattr -cr /Applications/Anonymizer.app` (then right-click → Open) is only for old or ad-hoc unsigned builds |
 | quarantine / unidentified developer | Prefer notarized cask; or right-click → Open |
 | Options window empty / crash | Rebuild with `./packaging/macos/install-app.sh` |
 | release-app: 0 identities | Install Developer ID Application cert (see Release section) |

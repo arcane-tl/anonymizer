@@ -61,6 +61,10 @@ Opens straight into the **options** panel (same product logic as Mac):
 - **Review** always on the main panel; **More options** holds style + native gates. After a run, the summary window opens each output on demand (**Open** / **Reveal**).
 - End-to-end scenarios: **[Use cases in the main README](../../README.md#use-cases)**
 
+### Updates
+
+At startup the GUI checks GitHub for a newer release and shows a **"New version X available!"** banner with an **Update** button. Update downloads the new Setup, verifies its SHA-256 against the GitHub release metadata, and opens the visible Setup wizard. Silent when offline. Opt out with `ANONYMIZER_DISABLE_UPDATE_CHECK=1`.
+
 ### GUI won’t open / no log file
 
 `%TEMP%` is not a folder name you type in Explorer as-is for searching blindly.
@@ -133,7 +137,7 @@ anonymize-gui
 
 ### One-shot release build (copy-paste)
 
-Run on a **Windows** PC on the **same commit as the Mac release** (usually tag `v1.4.0` or `main` after the version bump):
+Run on a **Windows** PC on the **same commit as the Mac release** (usually tag `v1.5.1` or `main` after the version bump):
 
 ```powershell
 # 0) Clone or update (same commit as the Mac release)
@@ -141,9 +145,9 @@ git clone https://github.com/arcane-tl/anonymizer.git
 cd anonymizer
 # or:  cd path\to\anonymizer
 git fetch --tags
-git checkout v1.4.0   # or: git checkout main && git pull
+git checkout v1.5.1   # or: git checkout main && git pull
 
-# Confirm version (must match the release tag, e.g. 1.4.0)
+# Confirm version (must match the release tag, e.g. 1.5.1)
 Select-String -Path pyproject.toml -Pattern '^version\s*='
 # 1) Prerequisites (once per machine)
 #    - Python 3.11+ on the *build host* (for PyInstaller + wheel)

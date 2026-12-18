@@ -365,6 +365,16 @@ anonymize-gui
 Uninstall PowerShell install: `.\scripts\uninstall.ps1 -Yes`  
 Full packaging notes: [packaging/windows/README.md](packaging/windows/README.md).
 
+### Updating from the app
+
+At startup the desktop app (Mac and Windows) checks GitHub for a newer release. If one exists it shows a **"New version X available!"** banner with a one-click **Update** button:
+
+- **macOS, Homebrew install:** runs `brew upgrade anonymizer anonymizer-app` and relaunches the app.
+- **macOS, other installs:** opens the GitHub release page.
+- **Windows:** downloads the new Setup, verifies its SHA-256 against the GitHub release metadata, and opens the visible Setup wizard.
+
+The check is silent when offline. Opt out with `ANONYMIZER_DISABLE_UPDATE_CHECK=1`.
+
 ### Other options
 
 | Platform | How |

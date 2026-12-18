@@ -35,7 +35,7 @@ Tap: [arcane-tl/homebrew-anonymizer](https://github.com/arcane-tl/homebrew-anony
 | Untrusted tap | `brew trust arcane-tl/anonymizer` |
 | `command not found: anonymize` after cask install | Old cask token conflict: see migration below |
 | `anonymizer cask is installed, skipping link` | `brew uninstall --cask anonymizer` then `brew link --overwrite anonymizer` |
-| App “damaged” | `brew reinstall --cask anonymizer-app` or `xattr -cr /Applications/Anonymizer.app` |
+| App “damaged” | Published releases are notarized: prefer `brew reinstall --cask anonymizer-app`. `xattr -cr /Applications/Anonymizer.app` only for old or ad-hoc unsigned builds |
 | `--review-window` / app Review: needs tkinter | Formula depends on `python-tk@3.12` (1.3.1+). `brew reinstall anonymizer` |
 | Old “Failed changing dylib ID” (lingua) | Fixed in 1.3.1+ via `preserve_rpath`. `brew update && brew upgrade anonymizer` |
 | `depends_on macos: :catalina` is disabled | Homebrew 6 removed that symbol. Fixed in tap (cask no longer declares it). `brew update && brew upgrade anonymizer anonymizer-app` |
@@ -92,7 +92,7 @@ Preferred:
 ```bash
 ./packaging/homebrew/sync-tap.sh
 # after a release, optionally:
-./packaging/homebrew/sync-tap.sh --commit "anonymizer 1.4.6"
+./packaging/homebrew/sync-tap.sh --commit "anonymizer 1.5.1"
 git -C "$(brew --repository arcane-tl/anonymizer)" push origin HEAD
 ```
 
