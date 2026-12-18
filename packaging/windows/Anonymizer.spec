@@ -6,6 +6,39 @@
 import sys
 from pathlib import Path
 
+# Shipped pack filenames. builtin_templates_datas() refuses to freeze if any
+# of these files is missing from src/anonymizer/templates/builtin.
+_BUILTIN_TEMPLATE_FILES = (
+    "en-field-labels.yaml",
+    "en-legal-boilerplate.yaml",
+    "fi-field-labels.yaml",
+    "fi-legal-boilerplate.yaml",
+)
+
+
+def builtin_templates_datas(root: Path) -> tuple[str, str]:
+    """Return the PyInstaller datas entry for the builtin template packs.
+
+    Dest is ``anonymizer/templates/builtin`` because the frozen module's
+    ``__file__`` is ``{bundle}/anonymizer/anonymize/templates.py`` and
+    ``builtin_templates_dir()`` walks two parents up from that file.
+    """
+    builtin = Path(root) / "src" / "anonymizer" / "templates" / "builtin"
+    if not builtin.is_dir():
+        raise SystemExit(
+            f"builtin templates directory missing: {builtin}. "
+            "Anonymizer.exe cannot ship without src/anonymizer/templates/builtin."
+        )
+    missing = [
+        name for name in _BUILTIN_TEMPLATE_FILES if not (builtin / name).is_file()
+    ]
+    if missing:
+        raise SystemExit(
+            f"builtin templates missing from {builtin}: {', '.join(missing)}"
+        )
+    return (str(builtin), "anonymizer/templates/builtin")
+
+
 block_cipher = None
 root = Path(SPECPATH).resolve().parents[1]
 gui_entry = root / "src" / "anonymizer" / "gui" / "__main__.py"
@@ -50,6 +83,8 @@ except Exception:
 
 if _gui_assets.is_dir():
     _datas.append((str(_gui_assets), "anonymizer/gui/assets"))
+
+_datas.append(builtin_templates_datas(root))
 
 _icon = root / "packaging" / "windows" / "icons" / "Anonymizer.ico"
 _icon_arg = str(_icon) if _icon.is_file() else None
