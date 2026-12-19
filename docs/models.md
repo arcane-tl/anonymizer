@@ -156,7 +156,7 @@ pip install 'anonymizer[gliner]'
 anonymize doc.pdf --gliner
 ```
 
-The first online run exports `model.onnx` into `~/.cache/anonymizer/gliner/`. `--offline` does not download or export. If `gliner`, `onnxruntime`, or the ONNX files are missing, the layer logs a warning and the rest of the pipeline continues. `gliner_model` may be the hub id or a local directory that already contains `model.onnx` and `gliner_config.json`. `gliner_threshold` defaults to 0.5.
+The first online run exports `model.onnx` into `~/.cache/anonymizer/gliner/`. That export needs the `onnx` package, which the `gliner` extra installs. `--offline` does not download or export. If `gliner`, `onnxruntime`, or the ONNX files are missing, the layer logs a warning and the rest of the pipeline continues. `gliner_model` may be the hub id or a local directory that already contains `model.onnx` and `gliner_config.json`. `gliner_threshold` defaults to 0.5.
 
 ## Optional FinBERT Finnish NER
 

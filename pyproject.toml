@@ -54,11 +54,14 @@ voikko = [
 # Optional ONNX name pass. Not part of the default install or the GUI freeze.
 gliner = [
   "presidio-analyzer[gliner]>=2.2.366",
+  # torch.onnx.export needs the onnx package. Presidio already pulls onnxruntime.
+  "onnx>=1.16",
 ]
 # Optional Finnish NER benchmark and opt-in backend. Not the default install.
+# transformers 5.x wants torch>=2.5. The ceiling stays under 5.17.
 finbert = [
   "transformers>=4.51.3,<5.17.0",
-  "torch>=2.2",
+  "torch>=2.5",
 ]
 
 [project.scripts]

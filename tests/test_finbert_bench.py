@@ -249,7 +249,7 @@ def test_yaml_and_cli_backend(tmp_path: Path) -> None:
 def test_pyproject_finbert_extra() -> None:
     text = Path("pyproject.toml").read_text(encoding="utf-8")
     assert "transformers>=4.51.3,<5.17.0" in text
-    assert "torch>=2.2" in text
+    assert "torch>=2.5" in text
 
 
 def test_offline_load_is_local_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -282,9 +282,18 @@ def test_offline_load_is_local_only(monkeypatch: pytest.MonkeyPatch) -> None:
     finbert_ner._LOADED.clear()
 
 
+def _force_finbert_imports(monkeypatch: pytest.MonkeyPatch, ok: bool, detail: str) -> None:
+    monkeypatch.setattr(finbert_ner, "finbert_imports_ok", lambda: (ok, detail))
+
+
 def test_ner_bench_prints_spacy_when_finbert_missing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _force_finbert_imports(
+        monkeypatch,
+        False,
+        "transformers is not installed (pip install 'anonymizer[finbert]')",
+    )
     sample = tmp_path / "note.md"
     sample.write_text("Maija Korhonen sopi asiasta.\n", encoding="utf-8")
     json_path = tmp_path / "bench.json"
@@ -299,11 +308,47 @@ def test_ner_bench_prints_spacy_when_finbert_missing(
     payload = json.loads(json_path.read_text(encoding="utf-8"))
     assert payload["finbert_error"]
     assert payload["files"][0]["backends"][0]["backend"] == "spacy"
+    assert [row["backend"] for row in payload["files"][0]["backends"]] == ["spacy"]
+
+
+def test_ner_bench_stubs_finbert_when_imports_succeed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Imports may succeed in a full extra install. Never call the Hub from tests."""
+    _force_finbert_imports(monkeypatch, True, "transformers and torch import")
+
+    def _spans(text: str, **_kwargs):
+        return [
+            RecognizerResult(entity_type="PERSON", start=0, end=5, score=0.75),
+        ]
+
+    monkeypatch.setattr(finbert_ner, "finbert_benchmark_spans", _spans)
+    sample = tmp_path / "note.md"
+    sample.write_text("Maija Korhonen sopi asiasta.\n", encoding="utf-8")
+    json_path = tmp_path / "bench.json"
+    with pytest.raises(SystemExit) as caught:
+        cmd_ner_bench([str(sample), "--json", str(json_path)])
+    assert caught.value.code == 0
+    captured = capsys.readouterr()
+    printed = captured.out + captured.err
+    assert "finbert: unavailable:" not in printed
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["finbert_error"] is None
+    backends = [row["backend"] for row in payload["files"][0]["backends"]]
+    assert backends == ["spacy", "finbert"]
+    finbert_row = payload["files"][0]["backends"][1]
+    assert finbert_row["error"] is None
+    assert finbert_row["spans"][0]["type"] == "PERSON"
 
 
 def test_ner_bench_routes_as_meta_command(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _force_finbert_imports(
+        monkeypatch,
+        False,
+        "transformers is not installed (pip install 'anonymizer[finbert]')",
+    )
     sample = tmp_path / "note.md"
     sample.write_text("Hei Maija.\n", encoding="utf-8")
     with pytest.raises(SystemExit) as caught:
@@ -317,7 +362,30 @@ def test_default_bench_paths() -> None:
     assert finbert_ner.default_bench_paths() == [Path("samples/fi"), Path("samples/en")]
 
 
-def test_finbert_status_is_optional() -> None:
+def test_finbert_status_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    imports_ok, import_detail = finbert_ner.finbert_imports_ok()
+    ok, detail = finbert_ner.finbert_status()
+    if imports_ok:
+        assert ok is True
+        assert detail == import_detail
+    else:
+        assert ok is False
+        assert detail == f"optional — {import_detail}"
+
+    monkeypatch.setattr(
+        finbert_ner,
+        "finbert_imports_ok",
+        lambda: (False, "transformers is not installed (pip install 'anonymizer[finbert]')"),
+    )
     ok, detail = finbert_ner.finbert_status()
     assert ok is False
-    assert detail.startswith("optional")
+    assert detail.startswith("optional — ")
+
+    monkeypatch.setattr(
+        finbert_ner,
+        "finbert_imports_ok",
+        lambda: (True, "transformers and torch import"),
+    )
+    ok, detail = finbert_ner.finbert_status()
+    assert ok is True
+    assert detail == "transformers and torch import"

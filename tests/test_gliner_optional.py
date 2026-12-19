@@ -73,6 +73,7 @@ def _hit(entity_type: str, start: int, end: int, score: float, source: str) -> R
 def test_pyproject_gliner_extra() -> None:
     text = Path("pyproject.toml").read_text(encoding="utf-8")
     assert 'presidio-analyzer[gliner]>=2.2.366' in text
+    assert "onnx>=1.16" in text
 
 
 def test_default_config_does_not_import_gliner(monkeypatch: pytest.MonkeyPatch) -> None:
