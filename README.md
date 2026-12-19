@@ -524,7 +524,7 @@ anonymize doc.pdf --llm --llm-provider ollama   # optional local LLM (gemma4:e4b
 | `--format` | **Save as** ticks | `md` / `source` / `pdf` (comma list). Source on plain text → Markdown. Compat: `both`=`md,source`, `all`=`md,source,pdf`. |
 | `--fail-on-native-miss` | **More options** | Exit 1 if native PDF/DOCX misses or residuals remain |
 | `--redact-letterhead-images` | **More options** | Black-box PDF header/footer logo bands |
-| `--llm` | — | Opt-in LLM layer. Local default `gemma4:e4b` (`gemma4:12b` at 16 GB+ RAM). `--offline` blocks remote xAI / non-local Ollama |
+| `--llm` | — | Opt-in LLM layer. Local default `gemma4:e4b` (`gemma4:12b` at 16 GB+ RAM). The whole document is sent in overlapping chunks. `--offline` blocks remote xAI / non-local Ollama |
 | `--gliner` / `--no-gliner` | — | Optional ONNX GLiNER name pass (off by default). YAML `use_gliner: true` turns it on without the flag |
 | `--fi-ner` | — | Finnish NER backend: `spacy` (default) or `finbert`. English and Swedish stay on spaCy |
 | `--debug` | **More options → Debug provenance** | Review source chips + per-run findings log (`~/.local/state/anonymizer/logs/`; also `ANONYMIZER_DEBUG=1`) |

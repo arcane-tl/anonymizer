@@ -145,6 +145,8 @@ Review keep-clear writes the canonical surface from the placeholder map back ove
 
 The LLM layer is off unless you pass `--llm`. The local provider is Ollama. The default tag is **`gemma4:e4b`**. On a machine with 16 GB of RAM or more, **`gemma4:12b`** is the higher-quality tag. The remote xAI provider is unchanged and still defaults to `grok-4.5`.
 
+The model sees the whole document. Each call gets at most 12,000 characters (`llm_chunk_chars`), cut on a paragraph, line, or sentence, with 400 characters of overlap (`llm_chunk_overlap`) so a name on the cut is whole in the next chunk. Ollama is asked for a JSON array of `{type, text}` objects and told not to spend the call on a thinking trace (`think: false`). An older server that rejects the schema or the `think` field is retried without the field it refused.
+
 ```bash
 ollama pull gemma4:e4b
 ollama pull gemma4:12b    # 16 GB RAM or more
