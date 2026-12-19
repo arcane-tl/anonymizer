@@ -347,11 +347,16 @@ def _build_config(
     if llm_chunk_overlap is not None:
         cfg.llm_chunk_overlap = int(llm_chunk_overlap)
     validate_llm_chunking(cfg.llm_chunk_chars, cfg.llm_chunk_overlap)
-    # Omitted flag leaves the YAML value (default false). --no-gliner forces off.
-    if gliner is not None:
-        cfg.use_gliner = bool(gliner)
+    # Explicit CLI opt-in, same as --llm. A config file alone must not
+    # download GLiNER or FinBERT weights.
+    if gliner:
+        cfg.use_gliner = True
+    else:
+        cfg.use_gliner = False
     if fi_ner:
         cfg.fi_ner_backend = validate_fi_ner_backend(fi_ner)
+    elif (cfg.fi_ner_backend or "").strip().casefold() == "finbert":
+        cfg.fi_ner_backend = "spacy"
     if redact_style is not None:
         cfg.redact_style = normalize_redact_style(redact_style)
     else:
@@ -460,9 +465,16 @@ def _run_pipeline(
         raise typer.Exit(2) from exc
 
     yaml_wanted_llm = False
+    yaml_wanted_gliner = False
+    yaml_wanted_finbert = False
     if config is not None:
         try:
-            yaml_wanted_llm = bool(load_config(config).use_llm)
+            preview = load_config(config)
+            yaml_wanted_llm = bool(preview.use_llm)
+            yaml_wanted_gliner = bool(preview.use_gliner)
+            yaml_wanted_finbert = (
+                (preview.fi_ner_backend or "").strip().casefold() == "finbert"
+            )
         except (ConfigError, ValueError, OSError):
             yaml_wanted_llm = False
 
@@ -509,6 +521,16 @@ def _run_pipeline(
         console.print(
             "[dim]Note:[/dim] config has use_llm: true but --llm was not passed; "
             "LLM layer stays off (explicit opt-in required)."
+        )
+    if yaml_wanted_gliner and not gliner and not quiet:
+        console.print(
+            "[dim]Note:[/dim] config has use_gliner: true but --gliner was not "
+            "passed; GLiNER stays off (explicit opt-in required)."
+        )
+    if yaml_wanted_finbert and (fi_ner or "").strip().casefold() != "finbert" and not quiet:
+        console.print(
+            "[dim]Note:[/dim] config has fi_ner_backend: finbert but "
+            "--fi-ner finbert was not passed; Finnish NER stays on spaCy."
         )
 
     kinds = set(parse_output_formats(cfg.output_format))
@@ -1893,6 +1915,7 @@ def main(
             "--fi-ner",
             help=(
                 "Finnish NER backend: spacy (default) or finbert. "
+                "finbert runs only when this flag is finbert. "
                 "English and Swedish stay on spaCy. A missing FinBERT "
                 "install falls back to spaCy and logs a warning."
             ),
@@ -2201,8 +2224,9 @@ def main(
             "--gliner/--no-gliner",
             help=(
                 "Optional ONNX GLiNER pass for English and Finnish names "
-                "(person, organization, address). Off unless this flag or "
-                "use_gliner is set. A missing package or model is skipped."
+                "(person, organization, address). Off unless you pass "
+                "--gliner. A config file cannot turn this on by itself. "
+                "A missing package or model is skipped."
             ),
             rich_help_panel="Advanced",
         ),

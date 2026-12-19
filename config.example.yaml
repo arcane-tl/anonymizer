@@ -127,22 +127,25 @@ denylist:
 # The LLM sees the whole document. Each call gets at most llm_chunk_chars
 # characters, split on a paragraph, line, or sentence, with llm_chunk_overlap
 # characters repeated so a name on the cut is whole in the next chunk.
+# Overlap must be smaller than half of llm_chunk_chars.
 # llm_chunk_chars: 12000
 # llm_chunk_overlap: 400
 
 # Optional ONNX GLiNER pass for English and Finnish person, organization,
-# and address spans. Off unless use_gliner is true or you pass --gliner.
+# and address spans. Off unless you pass --gliner. use_gliner: true here
+# does not start a download by itself.
 # Install with: pip install 'anonymizer[gliner]'
 # The first online run writes model.onnx under ~/.cache/anonymizer/gliner/.
 # --offline does not download. A missing package or model is skipped.
 # use_gliner: false
-# gliner_model: urchade/gliner_multi_pii-v1   # or a local directory
+# gliner_model: urchade/gliner_multi_pii-v1   # known id, org/name@commit, or a local directory
 # gliner_threshold: 0.5
 # gliner_auto_redact: corroborate   # corroborate | always | never
 
-# Finnish NER. The default is spaCy fi_core_news_lg. finbert switches only
-# the Finnish pass to Kansallisarkisto/finbert-ner (MIT). English and Swedish
-# stay on spaCy. FinBERT does not run the spaCy POS filters. Install with
+# Finnish NER. The default is spaCy fi_core_news_lg. --fi-ner finbert switches
+# only the Finnish pass to Kansallisarkisto/finbert-ner (MIT). Setting
+# fi_ner_backend: finbert here does not. English and Swedish stay on spaCy.
+# FinBERT does not run the spaCy POS filters. Install with
 # pip install 'anonymizer[finbert]'. A missing package falls back to spaCy.
 # fi_ner_backend: spacy   # spacy | finbert
 # finbert_model: Kansallisarkisto/finbert-ner

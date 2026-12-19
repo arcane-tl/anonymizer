@@ -22,6 +22,7 @@ from anonymizer.anonymize.engine import (
     _merge_results,
     _promote_corroborated_spacy,
 )
+from anonymizer.anonymize.hf_models import split_model_id
 from anonymizer.anonymize.ner_meta import (
     META_GLINER_AGREE,
     META_GLINER_RAW,
@@ -283,11 +284,13 @@ def test_yaml_enables_gliner_and_flag_overrides(tmp_path: Path) -> None:
     assert loaded.gliner_model == gliner_ner.DEFAULT_GLINER_MODEL
 
     from_yaml = _build(config=path)
-    assert from_yaml.use_gliner is True
+    assert from_yaml.use_gliner is False
     forced_off = _build(config=path, gliner=False)
     assert forced_off.use_gliner is False
     forced_on = _build(gliner=True)
     assert forced_on.use_gliner is True
+    from_flag = _build(config=path, gliner=True)
+    assert from_flag.use_gliner is True
 
     bad = tmp_path / "bad.yaml"
     bad.write_text("gliner_auto_redact: maybe\n", encoding="utf-8")
@@ -385,3 +388,79 @@ def test_gliner_status_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ok is False
     assert detail.startswith("optional — ")
     assert "not prepared" in detail
+
+
+def test_gliner_cache_dir_rejects_traversal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
+    with pytest.raises(ValueError):
+        gliner_ner.gliner_cache_dir("foo/../../../../tmp/x")
+    with pytest.raises(ValueError):
+        gliner_ner.resolve_gliner_model("foo/../../../../tmp/x", offline=False)
+    with pytest.raises(ValueError):
+        gliner_ner.prepare_gliner_onnx(
+            "urchade/gliner_multi_pii-v1",
+            tmp_path / "outside",
+        )
+    after = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
+    assert after == before
+    assert not (tmp_path / "outside").exists()
+
+
+def test_remote_model_ids_must_be_pinned() -> None:
+    repo, revision = split_model_id("urchade/gliner_multi_pii-v1")
+    assert repo == "urchade/gliner_multi_pii-v1"
+    assert len(revision) == 40
+    pinned = "a" * 40
+    assert split_model_id(f"other/model@{pinned}") == ("other/model", pinned)
+    for bad in (
+        "org/not-pinned",
+        "foo/../../../../tmp/x",
+        "/tmp/model",
+        "http://example.com/org/name",
+        "org/name@abc",
+        "org/name/" + ("A" * 40),
+        "a/b/c",
+    ):
+        with pytest.raises(ValueError):
+            split_model_id(bad)
+
+
+def test_prepare_pins_revision_without_remote_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    captured: dict[str, object] = {}
+
+    class _Model:
+        def export_to_onnx(self, dest: Path) -> None:
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "model.onnx").write_bytes(b"onnx")
+            (dest / "gliner_config.json").write_text("{}", encoding="utf-8")
+
+    class _GLiNER:
+        @staticmethod
+        def from_pretrained(name, **kwargs):
+            captured["name"] = name
+            captured["kwargs"] = kwargs
+            return _Model()
+
+    fake = types.ModuleType("gliner")
+    fake.GLiNER = _GLiNER
+    monkeypatch.setitem(sys.modules, "gliner", fake)
+    dest = gliner_ner.gliner_cache_dir(gliner_ner.DEFAULT_GLINER_MODEL)
+    gliner_ner.prepare_gliner_onnx(gliner_ner.DEFAULT_GLINER_MODEL, dest)
+    assert captured["name"] == "urchade/gliner_multi_pii-v1"
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert len(str(kwargs["revision"])) == 40
+    assert "trust_remote_code" not in kwargs
+    assert "use_safetensors" not in kwargs
+    assert (dest / "model.onnx").is_file()

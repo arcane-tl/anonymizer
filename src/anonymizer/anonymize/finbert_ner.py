@@ -137,16 +137,28 @@ def _dedupe_spans(
 
 def _load_finbert(model_id: str, *, offline: bool):
     """Load tokenizer and token-classification weights. Cached per process."""
-    key = (model_id, bool(offline))
+    from anonymizer.anonymize.hf_models import split_model_id
+
+    repo, revision = split_model_id(model_id)
+    key = (repo, revision, bool(offline))
     cached = _LOADED.get(key)
     if cached is not None:
         return cached
     from transformers import AutoModelForTokenClassification, AutoTokenizer
 
     local_only = _downloads_blocked(offline)
-    tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=local_only)
+    tokenizer = AutoTokenizer.from_pretrained(
+        repo,
+        revision=revision,
+        local_files_only=local_only,
+        trust_remote_code=False,
+    )
     net = AutoModelForTokenClassification.from_pretrained(
-        model_id, local_files_only=local_only
+        repo,
+        revision=revision,
+        local_files_only=local_only,
+        trust_remote_code=False,
+        use_safetensors=True,
     )
     if hasattr(net, "eval"):
         net.eval()

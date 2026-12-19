@@ -238,7 +238,8 @@ def test_yaml_and_cli_backend(tmp_path: Path) -> None:
     loaded = load_config(path)
     assert loaded.fi_ner_backend == "finbert"
     assert loaded.finbert_model == "Kansallisarkisto/finbert-ner"
-    assert _build(config=path).fi_ner_backend == "finbert"
+    assert _build(config=path).fi_ner_backend == "spacy"
+    assert _build(config=path, fi_ner="finbert").fi_ner_backend == "finbert"
     assert _build(fi_ner="spacy").fi_ner_backend == "spacy"
     bad = tmp_path / "bad.yaml"
     bad.write_text("fi_ner_backend: bert\n", encoding="utf-8")
@@ -279,7 +280,17 @@ def test_offline_load_is_local_only(monkeypatch: pytest.MonkeyPatch) -> None:
     assert captured["tok"]["local_files_only"] is True
     assert captured["net"]["local_files_only"] is True
     assert captured["tok"]["name"] == "Kansallisarkisto/finbert-ner"
+    assert captured["tok"]["trust_remote_code"] is False
+    assert captured["net"]["trust_remote_code"] is False
+    assert captured["net"]["use_safetensors"] is True
+    assert "use_safetensors" not in captured["tok"]
+    assert len(captured["tok"]["revision"]) == 40
+    assert captured["net"]["revision"] == captured["tok"]["revision"]
     finbert_ner._LOADED.clear()
+    with pytest.raises(ValueError):
+        finbert_ner._load_finbert("org/not-a-known-model", offline=True)
+    with pytest.raises(ValueError):
+        finbert_ner._load_finbert("foo/../../../../tmp/x", offline=True)
 
 
 def _force_finbert_imports(monkeypatch: pytest.MonkeyPatch, ok: bool, detail: str) -> None:

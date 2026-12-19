@@ -7,6 +7,8 @@ Anonymizer is a **local** document tool. By default it does not send your files 
 - Processing uses local libraries (spaCy, Presidio, PyMuPDF, etc.).
 - Linking inflected forms of a person to one placeholder stays inside the document being processed. It does not use a name list and it is not sent anywhere.
 - Optional LLM (`--llm`) may send text to **local Ollama** or **remote xAI** only when you opt in. With provider `xai`, every chunk is sent, so the whole document leaves the machine, not only the first 12,000 characters.
+- `--offline` allows Ollama only on `localhost`, `127.0.0.1`, or `::1`. `0.0.0.0` is not loopback. Those calls ignore `HTTP_PROXY`, do not follow a redirect to another host, and refuse a response larger than 2 MiB.
+- GLiNER (`--gliner`) and FinBERT (`--fi-ner finbert`) load only when the flag is passed. A config file cannot turn them on. Remote model ids are a known default or `org/name` plus a 40-character commit. A model path that contains `..` is rejected.
 - Map files (`--map`) contain original PII — treat them like the source document (written mode `0600` when the OS supports it).
 - Config / template pack files under `~/.config/anonymizer/` may also be mode `0600`.
 - Native PDF/DOCX redaction is **hardened best-effort**, not a forensic wipe:

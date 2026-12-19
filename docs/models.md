@@ -163,14 +163,14 @@ llm_model: gemma4:12b
 
 ## Optional ONNX GLiNER
 
-GLiNER is off unless the config sets `use_gliner: true` or you pass `--gliner`. It runs `urchade/gliner_multi_pii-v1` (Apache-2.0) through Presidio's ONNX loader and only emits person, organization, and address spans for English and Finnish. Finnish IDs, phones, and plates stay on the rule recognizers. Stored scores are capped at 0.74 so a GLiNER span cannot outrank spaCy or a pattern. When the raw score is at least 0.55, a same-type overlap is recorded on the spaCy hit before merge. A GLiNER-only span is a review proposal unless a pattern, denylist, or company-stem hit agrees (`gliner_auto_redact: corroborate`). `always` auto-redacts those spans. `never` leaves them as proposals.
+GLiNER is off unless you pass `--gliner`. `use_gliner: true` in a config file is not enough, so an untrusted config cannot start a model download. It runs `urchade/gliner_multi_pii-v1` (Apache-2.0), pinned to a recorded commit, through Presidio's ONNX loader and only emits person, organization, and address spans for English and Finnish. Finnish IDs, phones, and plates stay on the rule recognizers. Stored scores are capped at 0.74 so a GLiNER span cannot outrank spaCy or a pattern. When the raw score is at least 0.55, a same-type overlap is recorded on the spaCy hit before merge. A GLiNER-only span is a review proposal unless a pattern, denylist, or company-stem hit agrees (`gliner_auto_redact: corroborate`). `always` auto-redacts those spans. `never` leaves them as proposals. An alias that exists only because of that GLiNER hit does not count as agreement.
 
 ```bash
 pip install 'anonymizer[gliner]'
 anonymize doc.pdf --gliner
 ```
 
-The first online run exports `model.onnx` into `~/.cache/anonymizer/gliner/`. That export needs the `onnx` package, which the `gliner` extra installs. `--offline` does not download or export. If `gliner`, `onnxruntime`, or the ONNX files are missing, the layer logs a warning and the rest of the pipeline continues. `gliner_model` may be the hub id or a local directory that already contains `model.onnx` and `gliner_config.json`. `gliner_threshold` defaults to 0.5.
+The first online run exports `model.onnx` into `~/.cache/anonymizer/gliner/`. That export needs the `onnx` package, which the `gliner` extra installs. `--offline` does not download or export. If `gliner`, `onnxruntime`, or the ONNX files are missing, the layer logs a warning and the rest of the pipeline continues. `gliner_model` may be the known hub id, `org/name` plus `@` and a 40-character commit, or a local directory that already contains `model.onnx` and `gliner_config.json`. A path that contains `..` is rejected. `gliner_threshold` defaults to 0.5.
 
 ## Optional FinBERT Finnish NER
 
@@ -188,7 +188,7 @@ anonymize ner-bench samples/fi samples/en
 anonymize ner-bench --json /tmp/ner-bench.json
 ```
 
-`--fi-ner finbert` changes only the Finnish pass. English and Swedish stay on spaCy. The pipeline keeps PERSON, ORG, and LOC/GPE (as LOCATION), at score 0.75, source `finbert:fi`. Y-tunnus, HETU, and the other structural IDs stay on the rule recognizers. JON, FIBC, DATE, PRODUCT, and EVENT are reported by the benchmark and are not added to the redaction list.
+`--fi-ner finbert` changes only the Finnish pass. A config value of `fi_ner_backend: finbert` does not. English and Swedish stay on spaCy. The known model id is pinned to a recorded commit; any other remote id needs `@` and a 40-character commit. Weights load with remote code disabled and safetensors required. The pipeline keeps PERSON, ORG, and LOC/GPE (as LOCATION), at score 0.75, source `finbert:fi`. Y-tunnus, HETU, and the other structural IDs stay on the rule recognizers. JON, FIBC, DATE, PRODUCT, and EVENT are reported by the benchmark and are not added to the redaction list.
 
 FinBERT does **not** run the spaCy POS filters. A single-token common Finnish word is still dropped when Voikko is installed. Other single-token names stay in the result list and follow the same proposal rules as spaCy (multi-token PERSON names are kept, uncorroborated ORG and LOCATION stay proposals). If transformers or the weights are missing, the run logs a warning and uses spaCy Finnish instead.
 

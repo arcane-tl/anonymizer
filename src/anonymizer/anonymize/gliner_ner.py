@@ -14,6 +14,7 @@ from pathlib import Path
 
 from presidio_analyzer import RecognizerResult
 
+from anonymizer.anonymize.hf_models import has_parent_segment, split_model_id
 from anonymizer.anonymize.ner_meta import META_GLINER_RAW, META_SOURCE, set_meta
 
 logger = logging.getLogger(__name__)
@@ -28,11 +29,35 @@ GLINER_LABEL_MAP = {
 
 
 def gliner_cache_dir(model: str) -> Path:
-    """Local ONNX directory for a hub id (``~/.cache/anonymizer/gliner/...``)."""
-    parts = [part for part in model.strip().strip("/").split("/") if part and part != "."]
-    if not parts:
-        parts = ["model"]
-    return Path.home().joinpath(".cache", "anonymizer", "gliner", *parts)
+    """Local ONNX directory for a hub id (``~/.cache/anonymizer/gliner/...``).
+
+    Rejects absolute paths and any ``..`` segment, then checks the resolved
+    directory still sits under the cache root. Does not create the directory.
+    """
+    raw = (model or "").strip()
+    if "@" in raw:
+        raw = raw.split("@", 1)[0].strip()
+    if (
+        not raw
+        or raw.startswith(("/", "~", "\\"))
+        or "\\" in raw
+        or has_parent_segment(raw)
+        or "://" in raw
+    ):
+        raise ValueError(f"unsafe model id: {model!r}")
+    parts = [part for part in raw.strip("/").split("/") if part and part != "."]
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise ValueError(f"unsafe model id: {model!r}")
+    cache_root = Path.home().joinpath(".cache", "anonymizer", "gliner")
+    dest = cache_root.joinpath(*parts)
+    try:
+        resolved = dest.resolve()
+        root = cache_root.resolve()
+    except OSError as exc:
+        raise ValueError(f"unsafe model id: {model!r}") from exc
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"unsafe model id: {model!r}")
+    return dest
 
 
 def _onnx_ready(directory: Path) -> bool:
@@ -72,15 +97,25 @@ def downloads_blocked(offline: bool) -> bool:
 
 
 def prepare_gliner_onnx(model_id: str, dest: Path) -> None:
-    """Download the PyTorch repo and write ``model.onnx`` into ``dest``.
+    """Download the pinned PyTorch repo and write ``model.onnx`` into ``dest``.
 
     The installed ``gliner`` package must provide ``export_to_onnx``. Callers
-    skip this when offline.
+    skip this when offline. ``dest`` has to resolve inside the GLiNER cache.
+    ``GLiNER.from_pretrained`` takes ``revision`` but rejects
+    ``use_safetensors`` and ``trust_remote_code`` (they are not constructor
+    arguments). This export path loads ``model.safetensors`` itself and does
+    not turn remote code on.
     """
+    repo, revision = split_model_id(model_id)
+    cache_root = Path.home().joinpath(".cache", "anonymizer", "gliner").resolve()
+    resolved = Path(dest).resolve()
+    if not resolved.is_relative_to(cache_root):
+        raise ValueError(f"GLiNER cache path escapes {cache_root}: {dest}")
+    resolved.mkdir(parents=True, exist_ok=True)
     from gliner import GLiNER
 
-    dest.mkdir(parents=True, exist_ok=True)
-    model = GLiNER.from_pretrained(model_id, map_location="cpu")
+    model = GLiNER.from_pretrained(repo, map_location="cpu", revision=revision)
+    dest = resolved
     export = getattr(model, "export_to_onnx", None)
     if export is None:
         raise RuntimeError(
@@ -101,13 +136,21 @@ def prepare_gliner_onnx(model_id: str, dest: Path) -> None:
 def resolve_gliner_model(model: str, *, offline: bool) -> str | None:
     """Return a directory GLiNER can load with ``load_onnx_model=True``."""
     chosen = (model or DEFAULT_GLINER_MODEL).strip()
+    if has_parent_segment(chosen) or "\\" in chosen or "://" in chosen:
+        raise ValueError(f"unsafe model id: {model!r}")
     path = Path(chosen).expanduser()
+    # A local directory that does not walk upward is used as-is.
     if path.is_dir():
         if _onnx_ready(path):
             return str(path)
         logger.warning("GLiNER layer skipped: %s has no model.onnx", path)
         return None
-    cache = gliner_cache_dir(chosen)
+    if path.is_absolute() or chosen.startswith("~"):
+        logger.warning("GLiNER layer skipped: %s is not a directory", path)
+        return None
+    # Validate before the download try, so a bad id is not swallowed.
+    repo, revision = split_model_id(chosen)
+    cache = gliner_cache_dir(repo)
     if _onnx_ready(cache):
         return str(cache)
     if downloads_blocked(offline):
@@ -117,7 +160,9 @@ def resolve_gliner_model(model: str, *, offline: bool) -> str | None:
         )
         return None
     try:
-        prepare_gliner_onnx(chosen, cache)
+        prepare_gliner_onnx(f"{repo}@{revision}", cache)
+    except ValueError:
+        raise
     except Exception as exc:
         logger.warning("GLiNER layer skipped: %s", exc)
         return None
