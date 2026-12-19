@@ -7,7 +7,7 @@ from presidio_analyzer import RecognizerResult
 
 from anonymizer.anonymize import voikko_fi
 from anonymizer.anonymize.mapping import EntityMap
-from anonymizer.anonymize.ner_meta import is_proposal, set_proposal
+from anonymizer.anonymize.ner_meta import is_proposal, set_proposal, set_source
 from anonymizer.anonymize.person_aliases import (
     person_alias_bindings,
     propagate_person_aliases,
@@ -275,6 +275,77 @@ def test_proposal_place_tag_does_not_hide_an_inflected_name() -> None:
     assert not any(
         hit.entity_type == "LOCATION" and hit.start == start for hit in results
     )
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["pattern:BrandOrgRecognizer", "spacy:fi"],
+)
+def test_full_name_alias_replaces_a_weak_org(source: str) -> None:
+    """Genitive 'Väinö Lähteen' is a person, even if a weak ORG landed on it.
+
+    spaCy calls the surname a noun, so the PERSON gate drops the span and
+    the title-case heuristic keeps it as an organisation. The confirmed
+    full name still owns that span.
+    """
+    text = (
+        "Tietoturva-arkkitehtuurista vastaa Väinö Lähde. "
+        "Ratkaisut perustuvat Väinö Lähteen hyväksymän kuvauksen periaatteisiin."
+    )
+    start = text.index("Väinö Lähteen")
+    org = RecognizerResult(
+        entity_type="ORG",
+        start=start,
+        end=start + len("Väinö Lähteen"),
+        score=0.72,
+    )
+    set_source(org, source)
+    results = propagate_person_aliases(
+        text, [_person(text, "Väinö Lähde"), org], langs=["fi"]
+    )
+    hits = _exact(text, results, "Väinö Lähteen")
+    assert len(hits) == 1
+    assert not is_proposal(hits[0])
+    assert not any(
+        hit.entity_type == "ORG" and hit.start == start for hit in results
+    )
+    bindings = person_alias_bindings(text, results, langs=["fi"])
+    assert any(
+        binding.primary == "Väinö Lähde" and "Väinö Lähteen" in binding.aliases
+        for binding in bindings
+    )
+
+
+def test_longer_org_and_denylist_still_block_the_name() -> None:
+    text = "Väinö Lähde sopi asiasta. Väinö Lähteen Konsultointi jatkaa työtä."
+    start = text.index("Väinö Lähteen Konsultointi")
+    org = RecognizerResult(
+        entity_type="ORG",
+        start=start,
+        end=start + len("Väinö Lähteen Konsultointi"),
+        score=0.72,
+    )
+    set_source(org, "pattern:BrandOrgRecognizer")
+    results = propagate_person_aliases(
+        text, [_person(text, "Väinö Lähde"), org], langs=["fi"]
+    )
+    assert not _exact(text, results, "Väinö Lähteen")
+    assert any(hit.entity_type == "ORG" and hit.start == start for hit in results)
+
+    text2 = "Väinö Lähde vastaa. Väinö Lähteen hyväksyi sen."
+    start2 = text2.index("Väinö Lähteen")
+    denied = RecognizerResult(
+        entity_type="ORG",
+        start=start2,
+        end=start2 + len("Väinö Lähteen"),
+        score=1.0,
+    )
+    set_source(denied, "denylist")
+    results2 = propagate_person_aliases(
+        text2, [_person(text2, "Väinö Lähde"), denied], langs=["fi"]
+    )
+    assert not _exact(text2, results2, "Väinö Lähteen")
+    assert any(hit.entity_type == "ORG" and hit.start == start2 for hit in results2)
 
 
 def test_kept_email_still_blocks_the_alias() -> None:

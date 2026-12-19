@@ -17,6 +17,7 @@ from presidio_analyzer import RecognizerResult
 from anonymizer.anonymize.ner_meta import (
     META_SINGLE_TOKEN,
     META_SOURCE,
+    get_source,
     is_proposal,
     set_meta,
     set_proposal,
@@ -31,6 +32,10 @@ _POSSESSIVE_RE = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE)
 _MIN_LETTERS = 3
 PERSON_ALIAS_SCORE = 0.9
 PERSON_ALIAS_PROPOSAL_SCORE = 0.55
+# Same legal forms the company recognizer treats as a real organisation.
+_LEGAL_FORM_RE = re.compile(
+    r"(?i)\b(oyj|oy|abp|ab|ky|ltd|limited|inc|corp|llc|llp|gmbh|plc)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -356,15 +361,29 @@ def _matching_clusters(resolved: _Resolved, clusters: list[_Cluster]) -> list[_C
     return hits
 
 
-def _overlap_kind(start: int, end: int, results: list[RecognizerResult]) -> str:
+def _overlap_kind(
+    start: int,
+    end: int,
+    results: list[RecognizerResult],
+    *,
+    text: str | None = None,
+    replace_weak_org: bool = False,
+) -> str:
     exact = False
     for hit in results:
         if end <= hit.start or start >= hit.end:
             continue
         if hit.entity_type != "PERSON":
             # A review proposal (often a place tag on an inflected given name)
-            # must not hide the name. A kept email, phone, or organization still does.
+            # must not hide the name. A kept email, phone, or organization still
+            # does, except a weak ORG that is only the person's own full name.
             if is_proposal(hit):
+                continue
+            if (
+                replace_weak_org
+                and text is not None
+                and _weak_org_inside(hit, text, start, end)
+            ):
                 continue
             return "blocked"
         if hit.start == start and hit.end == end:
@@ -378,8 +397,34 @@ def _overlap_kind(start: int, end: int, results: list[RecognizerResult]) -> str:
     return "exact" if exact else "ok"
 
 
+def _weak_org_inside(
+    hit: RecognizerResult, text: str, start: int, end: int
+) -> bool:
+    """Neural or brand ORG sitting inside a confirmed full name.
+
+    A legal-form company, a denylist hit, and a learned company stem stay.
+    The organisation span has to be inside the name, not merely overlap it.
+    """
+    if hit.entity_type != "ORG":
+        return False
+    if hit.start < start or hit.end > end or hit.start == hit.end:
+        return False
+    surface = text[hit.start : hit.end]
+    if _LEGAL_FORM_RE.search(surface):
+        return False
+    source = get_source(hit)
+    if source.startswith("spacy:") or source.startswith("finbert:") or source == "gliner":
+        return True
+    return source == "pattern:BrandOrgRecognizer"
+
+
 def _drop_covered(
-    results: list[RecognizerResult], start: int, end: int
+    results: list[RecognizerResult],
+    start: int,
+    end: int,
+    *,
+    text: str | None = None,
+    replace_weak_org: bool = False,
 ) -> list[RecognizerResult]:
     kept: list[RecognizerResult] = []
     for hit in results:
@@ -393,7 +438,12 @@ def _drop_covered(
         )
         # Drop a proposal of another type on this window so both are not applied.
         covered_proposal = overlaps and hit.entity_type != "PERSON" and is_proposal(hit)
-        if not covered_person and not covered_proposal:
+        covered_weak_org = (
+            replace_weak_org
+            and text is not None
+            and _weak_org_inside(hit, text, start, end)
+        )
+        if not covered_person and not covered_proposal and not covered_weak_org:
             kept.append(hit)
     return kept
 
@@ -474,10 +524,22 @@ def propagate_person_aliases(
         )
         if cluster is None:
             continue
-        kind = _overlap_kind(window.start, window.end, updated)
+        kind = _overlap_kind(
+            window.start,
+            window.end,
+            updated,
+            text=text,
+            replace_weak_org=True,
+        )
         if kind in {"blocked", "inside"}:
             continue
-        updated = _drop_covered(updated, window.start, window.end)
+        updated = _drop_covered(
+            updated,
+            window.start,
+            window.end,
+            text=text,
+            replace_weak_org=True,
+        )
         surface = text[window.start : window.end]
         existing = next(
             (
