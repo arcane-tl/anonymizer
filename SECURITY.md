@@ -5,6 +5,7 @@ Anonymizer is a **local** document tool. By default it does not send your files 
 ## Expected behaviour
 
 - Processing uses local libraries (spaCy, Presidio, PyMuPDF, etc.).
+- Linking inflected forms of a person to one placeholder stays inside the document being processed. It does not use a name list and it is not sent anywhere.
 - Optional LLM (`--llm`) may send text to **local Ollama** or **remote xAI** only when you opt in. With provider `xai`, every chunk is sent, so the whole document leaves the machine, not only the first 12,000 characters.
 - Map files (`--map`) contain original PII — treat them like the source document (written mode `0600` when the OS supports it).
 - Config / template pack files under `~/.config/anonymizer/` may also be mode `0600`.

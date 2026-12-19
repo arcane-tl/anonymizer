@@ -94,9 +94,12 @@ denylist:
 # Map Finnish spaCy PRODUCT → ORG (brands/goods); off by default
 # spacy_map_product_to_org: false
 #
-# Optional Finnish Voikko morphology (reduces common-word ORG/PERSON FPs).
+# Optional Finnish Voikko morphology (libvoikko + Finnish dictionary).
+# Drops common-word ORG/PERSON noise, keeps a lone token when Voikko calls
+# it a given name, and links other capitalized forms of a confirmed person
+# inside the same document. No name list and no config key.
 # macOS: brew install libvoikko voikko-fi && pip install 'anonymizer[fi]'
-# Soft-skip when missing — never required for offline installs.
+# Linux: libvoikko1 and voikko-fi. Soft-skip when missing.
 #
 # Debug provenance (Review source chips + ~/.local/state/anonymizer/logs/run-*.json)
 # Also: anonymize … --debug   or   ANONYMIZER_DEBUG=1

@@ -129,6 +129,18 @@ IDs and form patterns work the same on all sizes. For more detail on custom enti
 
 Or only re-download models with `python -m anonymizer.install_models …` as above (preferred).
 
+## Finnish names and Voikko
+
+Voikko is optional morphology, not a name list. The Mac and Windows installers set it up. On Linux, install `libvoikko` and the Finnish dictionary (`voikko-fi`). There is no config key. If the library or the dictionary is missing, the common-word checks and the name linking below are skipped and the rest of the run continues.
+
+On a Finnish pass, a confirmed multi-token person is one cluster for that document only. Other capitalized tokens in the same document that lemmatize to the given name or the surname share its `[PERSON_n]`. Voikko can offer more than one baseform for a single token; the token matches when any of those baseforms hits exactly one person. A surname that the dictionary only knows as a noun or a place still matches inside a cluster that was opened by a real name. A token that fits two people is left unlinked. Tokens shorter than three letters, lowercase tokens, and contract-role words are not linked.
+
+A single token is kept when one of its analyses is a given name (`etunimi`), even if the part-of-speech tag looks like an ordinary noun. A capitalized ordinary word at the start of a sentence stays a review proposal. That includes a surname which is also a common word and which Voikko does not call a given name. An inflected given name at the start of a sentence is still redacted, because the analysis is still `etunimi`.
+
+English and Swedish documents do not ask Voikko for lemmas. They use the spaCy lemma and a possessive strip (`Jane's` with `Jane Smith` in the same document).
+
+Review keep-clear writes the canonical surface from the placeholder map back over every copy of that tag, including spots that were inflected in the source. Company short forms do the same. With review off, the placeholder replaces each inflected form and does not leave the case ending behind.
+
 ## Optional local LLM (Ollama)
 
 The LLM layer is off unless you pass `--llm`. The local provider is Ollama. The default tag is **`gemma4:e4b`**. On a machine with 16 GB of RAM or more, **`gemma4:12b`** is the higher-quality tag. The remote xAI provider is unchanged and still defaults to `grok-4.5`.

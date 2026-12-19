@@ -33,3 +33,5 @@ After a GUI or Mac droplet job finishes, Anonymizer shows a **completion summary
 - Charts, SmartArt, or exhaustive alt-text catalogues in DOCX
 
 Prefer `--fail-on-native-miss` when a pipeline must refuse non-clean native output.
+
+Native PDF and DOCX search includes the inflected person forms that share a placeholder, not only the canonical name stored in `--map`. On Markdown, review keep-clear writes that canonical name back over every copy of the tag, including where the source wording was inflected.
