@@ -2,6 +2,10 @@
 
 The Mac GUI runs these scripts with PATH=/usr/bin:/bin:/usr/sbin:/sbin.
 install.sh publishes ~/.local/bin/anonymize as a bash wrapper, not a symlink.
+
+Host installs must not leak in. The finder looks at /opt/homebrew and
+/usr/local even when they are not on PATH; tests relocate those paths
+under ANONYMIZER_RESOLVE_PREFIX.
 """
 
 from __future__ import annotations
@@ -63,11 +67,21 @@ def _resources(tmp: Path, *names: str) -> Path:
 
 
 def _env(home: Path, path: str = GUI_PATH, **extra: str) -> dict[str, str]:
+    """Whitelist environment for one GUI-script run.
+
+    No PYTHONPATH, PYTHONHOME, VIRTUAL_ENV, or ANONYMIZER_BIN unless a test
+    passes one in. ANONYMIZER_RESOLVE_PREFIX is an empty directory, so a
+    Homebrew, /usr/local, or Framework Python already installed on the
+    machine is not consulted. Pass the prefix in ``extra`` to override it.
+    """
+    prefix = home / "host-root"
+    prefix.mkdir(parents=True, exist_ok=True)
     env = {
         "HOME": str(home),
         "PATH": path,
         "LANG": "C.UTF-8",
         "TMPDIR": "/tmp",
+        "ANONYMIZER_RESOLVE_PREFIX": str(prefix),
     }
     env.update(extra)
     return env
@@ -221,19 +235,134 @@ def test_env_python_shebang_prefers_sibling_over_path(tmp_path: Path):
     _assert_builtins(proc.stdout)
 
 
+def _install_exec_wrapper(path: Path, target: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/usr/bin/env bash\n" + f'exec "{target}" "$@"\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+
+
 def test_missing_install_exits_2(tmp_path: Path):
+    """Nothing on the machine may satisfy a missing CLI.
+
+    The prefix is an empty directory, PATH's first anonymize/python fail,
+    and a complete install tree sitting outside the prefix is ignored.
+    """
     home = tmp_path / "home"
     home.mkdir()
     res = _resources(tmp_path, "templates-io.sh", "resolve-python.sh")
     stub = tmp_path / "stub"
     _stub_pythons(stub)
+    # First on PATH, so command -v cannot see a host anonymize in /usr/bin.
+    shadow = stub / "anonymize"
+    shadow.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    shadow.chmod(0o755)
+
+    outside = tmp_path / "outside-prefix"
+    sentinel = tmp_path / "sentinel"
+    spy = tmp_path / "spy-python"
+    _make_spy(spy, sentinel)
+    venv_anon = outside / "venv" / "bin" / "anonymize"
+    _make_venv_anonymize(venv_anon, spy)
+    for relative in (
+        "opt/homebrew/bin/anonymize",
+        "usr/local/bin/anonymize",
+        "Library/Frameworks/Python.framework/Versions/Current/bin/anonymize",
+    ):
+        _install_exec_wrapper(outside / relative, venv_anon)
+
     env = _env(home, path=f"{stub}{os.pathsep}{GUI_PATH}")
+    prefix = Path(env["ANONYMIZER_RESOLVE_PREFIX"])
+    assert prefix.is_dir()
+    assert prefix != outside.resolve()
+    assert not (prefix / "opt/homebrew/bin/anonymize").exists()
+    assert "PYTHONPATH" not in env
+    assert "ANONYMIZER_BIN" not in env
+
     proc = _run(res / "templates-io.sh", home, ["list"], env)
     assert proc.returncode == 2
     assert (
         proc.stderr.strip()
         == "error: no Python with anonymizer installed (install CLI first)"
     )
+    assert not sentinel.exists()
+
+
+def test_host_launcher_paths_match_production_without_prefix() -> None:
+    script = MAC / "resolve-python.sh"
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; printf "%s\\n" "$(_rp_host /opt/homebrew/bin/anonymize)"'
+            ' "$(_rp_host /usr/local/bin/anonymize)"',
+            "bash",
+            str(script),
+        ],
+        capture_output=True,
+        text=True,
+        env={"PATH": GUI_PATH, "HOME": "/tmp", "LANG": "C.UTF-8"},
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [
+        "/opt/homebrew/bin/anonymize",
+        "/usr/local/bin/anonymize",
+    ]
+
+
+def test_resolve_prefix_relocates_host_launchers(tmp_path: Path) -> None:
+    prefix = tmp_path / "root"
+    script = MAC / "resolve-python.sh"
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; printf "%s\\n" "$(_rp_host /opt/homebrew/bin/anonymize)"'
+            ' "$(_rp_host /usr/local/bin/anonymize)"',
+            "bash",
+            str(script),
+        ],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": GUI_PATH,
+            "HOME": str(tmp_path),
+            "LANG": "C.UTF-8",
+            "ANONYMIZER_RESOLVE_PREFIX": str(prefix) + "/",
+        },
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [
+        str(prefix / "opt/homebrew/bin/anonymize"),
+        str(prefix / "usr/local/bin/anonymize"),
+    ]
+
+
+@pytest.mark.parametrize("root_rel", ["opt/homebrew", "usr/local"])
+def test_prefixed_cellar_symlink_lists_builtins(tmp_path: Path, root_rel: str):
+    home = tmp_path / "home"
+    home.mkdir()
+    res = _resources(tmp_path, "templates-io.sh", "resolve-python.sh")
+    prefix = tmp_path / "prefix"
+    sentinel = tmp_path / "sentinel"
+    spy = tmp_path / "spy-python"
+    _make_spy(spy, sentinel)
+    libexec_anon = prefix / root_rel / "libexec" / "bin" / "anonymize"
+    _make_venv_anonymize(libexec_anon, spy)
+    bin_dir = prefix / root_rel / "bin"
+    bin_dir.mkdir(parents=True)
+    link = bin_dir / "anonymize"
+    link.symlink_to("../libexec/bin/anonymize")
+
+    env = _env(home, ANONYMIZER_RESOLVE_PREFIX=str(prefix))
+    proc = _run(res / "templates-io.sh", home, ["list"], env)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    _assert_spy_used(sentinel, spy)
+    _assert_builtins(proc.stdout)
 
 
 def test_lists_io_bash_wrapper_prints_allow(tmp_path: Path):

@@ -195,11 +195,26 @@ $path
   return 1
 }
 
+# Absolute host locations (/opt/homebrew, /usr/local). The Mac GUI's PATH
+# is /usr/bin:/bin:/usr/sbin:/sbin, which does not include Homebrew.
+# ANONYMIZER_RESOLVE_PREFIX, when set, is prepended so tests can point these
+# at an empty directory. Unset, the paths are the real machine locations.
+_rp_host() {
+  local abs="$1"
+  local root="${ANONYMIZER_RESOLVE_PREFIX-}"
+  if [[ -z "$root" ]]; then
+    printf '%s' "$abs"
+    return 0
+  fi
+  root="${root%/}"
+  printf '%s' "${root}${abs}"
+}
+
 # find_anonymizer_python <module>
 # Prints the interpreter path. On failure, the historical stderr line and status 2.
 find_anonymizer_python() {
   local module="${1:-}"
-  local seen="" path cmd
+  local seen="" path cmd homebrew usr_local
   if [[ -z "$module" ]]; then
     printf '%s\n' "error: no Python with anonymizer installed (install CLI first)" >&2
     return 2
@@ -212,10 +227,12 @@ find_anonymizer_python() {
     fi
   fi
 
+  homebrew=$(_rp_host /opt/homebrew/bin/anonymize)
+  usr_local=$(_rp_host /usr/local/bin/anonymize)
   for path in \
     "${HOME}/.local/bin/anonymize" \
-    "/opt/homebrew/bin/anonymize" \
-    "/usr/local/bin/anonymize"
+    "$homebrew" \
+    "$usr_local"
   do
     if _rp_seen "$seen" "$path"; then
       continue
