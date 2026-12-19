@@ -97,7 +97,14 @@ def test_default_config_does_not_import_gliner(monkeypatch: pytest.MonkeyPatch) 
     assert AnonymizerConfig().use_gliner is False
 
 
-def test_import_error_and_analyze_failure_return_empty(caplog: pytest.LogCaptureFixture) -> None:
+def test_import_error_and_analyze_failure_return_empty(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        gliner_ner,
+        "_imports_ok",
+        lambda: (False, "gliner is not installed (pip install 'anonymizer[gliner]')"),
+    )
     with caplog.at_level(logging.WARNING):
         empty = gliner_ner.gliner_entity_results("Maija Korhonen", ["PERSON"])
     assert empty == []
@@ -109,15 +116,11 @@ def test_import_error_and_analyze_failure_return_empty(caplog: pytest.LogCapture
         def analyze(self, text, entities=None):
             raise RuntimeError("onnx blew up")
 
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(gliner_ner, "_imports_ok", lambda: (True, "ok"))
-    monkey.setattr(gliner_ner, "resolve_gliner_model", lambda *a, **k: "/tmp/gliner")
-    monkey.setattr(gliner_ner, "_load_recognizer", lambda *a, **k: Boom())
-    try:
-        with caplog.at_level(logging.WARNING):
-            failed = gliner_ner.gliner_entity_results("Maija Korhonen", ["PERSON"])
-    finally:
-        monkey.undo()
+    monkeypatch.setattr(gliner_ner, "_imports_ok", lambda: (True, "ok"))
+    monkeypatch.setattr(gliner_ner, "resolve_gliner_model", lambda *a, **k: "/tmp/gliner")
+    monkeypatch.setattr(gliner_ner, "_load_recognizer", lambda *a, **k: Boom())
+    with caplog.at_level(logging.WARNING):
+        failed = gliner_ner.gliner_entity_results("Maija Korhonen", ["PERSON"])
     assert failed == []
     assert any("onnx blew up" in rec.message for rec in caplog.records)
 
@@ -354,7 +357,31 @@ def test_source_chip_label() -> None:
     assert format_sources_chip(["gliner"]) == "GLiNER"
 
 
-def test_gliner_status_is_optional() -> None:
+def test_gliner_status_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    imports_ok, _import_detail = gliner_ner._imports_ok()
+    ok, detail = gliner_ner.gliner_status()
+    weights_ready = imports_ok and gliner_ner._onnx_ready(
+        gliner_ner.gliner_cache_dir(gliner_ner.DEFAULT_GLINER_MODEL)
+    )
+    if weights_ready:
+        assert ok is True
+        assert Path(detail).name
+    else:
+        assert ok is False
+        assert detail.startswith("optional")
+
+    monkeypatch.setattr(
+        gliner_ner,
+        "_imports_ok",
+        lambda: (False, "gliner is not installed (pip install 'anonymizer[gliner]')"),
+    )
     ok, detail = gliner_ner.gliner_status()
     assert ok is False
-    assert detail.startswith("optional")
+    assert detail.startswith("optional — ")
+
+    monkeypatch.setattr(gliner_ner, "_imports_ok", lambda: (True, "gliner and onnxruntime import"))
+    monkeypatch.setattr(gliner_ner, "_onnx_ready", lambda _directory: False)
+    ok, detail = gliner_ner.gliner_status()
+    assert ok is False
+    assert detail.startswith("optional — ")
+    assert "not prepared" in detail
