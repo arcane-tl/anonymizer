@@ -32,6 +32,22 @@ DEFAULT_LLM_CHUNK_OVERLAP = 400
 DEFAULT_OLLAMA_MODEL = "gemma4:e4b"
 DEFAULT_XAI_MODEL = "grok-4.5"
 
+# Bare format "json" is an object grammar on current Ollama: the model
+# emits one {...} and the array parser drops it. A schema array asks for
+# [...]. think:false is sent separately so a thinking model does not spend
+# the call on reasoning. See _call_ollama for the HTTP 400 fallback.
+_OLLAMA_ENTITY_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "type": {"type": "string"},
+            "text": {"type": "string"},
+        },
+        "required": ["type", "text"],
+    },
+}
+
 _LLM_ENTITY_MAP = {
     "PERSON": "PERSON",
     "PER": "PERSON",
@@ -185,26 +201,114 @@ def _build_prompt(text: str, entity_types: list[str]) -> str:
     )
 
 
-def _parse_json_array(raw: str) -> list[dict[str, Any]]:
-    raw = raw.strip()
-    # Strip fenced code if the model wraps JSON
+_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+# Keys models use when they wrap the array in one object.
+_WRAPPED_LIST_KEYS = (
+    "entities",
+    "results",
+    "items",
+    "data",
+    "spans",
+    "output",
+    "matches",
+)
+
+_KNOWN_LLM_TYPES = frozenset(_LLM_ENTITY_MAP) | frozenset(_LLM_ENTITY_MAP.values())
+
+
+def _strip_markdown_fence(raw: str) -> str:
+    """Return the first fenced block, or text with a dangling fence removed."""
+    match = _FENCE_RE.search(raw)
+    if match:
+        return match.group(1).strip()
     if raw.startswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        # salvage first [...] block
-        m = re.search(r"\[[\s\S]*\]", raw)
-        if not m:
-            return []
-        try:
-            data = json.loads(m.group(0))
-        except json.JSONDecodeError:
-            return []
-    if not isinstance(data, list):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw, count=1, flags=re.IGNORECASE)
+        raw = re.sub(r"\s*```\s*$", "", raw)
+    return raw.strip()
+
+
+def _is_entity_dict(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    raw_type = item.get("type", item.get("entity_type"))
+    surface = item.get("text", item.get("value"))
+    if not isinstance(raw_type, str) or not isinstance(surface, str):
+        return False
+    if not raw_type.strip() or not surface.strip():
+        return False
+    return raw_type.strip().upper() in _KNOWN_LLM_TYPES
+
+
+def _entity_dicts(items: list[Any]) -> list[dict[str, Any]]:
+    return [item for item in items if _is_entity_dict(item)]
+
+
+def _entities_from_value(data: Any) -> list[dict[str, Any]]:
+    """Pull entity objects out of an array, one object, or a wrapped array."""
+    if isinstance(data, list):
+        return _entity_dicts(data)
+    if not isinstance(data, dict):
         return []
-    return [x for x in data if isinstance(x, dict)]
+    for key in _WRAPPED_LIST_KEYS:
+        inner = data.get(key)
+        if isinstance(inner, list):
+            found = _entity_dicts(inner)
+            if found:
+                return found
+        elif _is_entity_dict(inner):
+            return [inner]
+    if _is_entity_dict(data):
+        return [data]
+    # One unlabeled wrapper, e.g. {"answer": [...]}. More than one list is a guess.
+    if len(data) == 1:
+        only = next(iter(data.values()))
+        if isinstance(only, list):
+            return _entity_dicts(only)
+        if _is_entity_dict(only):
+            return [only]
+    return []
+
+
+def _json_values(raw: str) -> list[Any]:
+    raw = raw.strip()
+    if not raw:
+        return []
+    try:
+        return [json.loads(raw)]
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    index = 0
+    length = len(raw)
+    while index < length:
+        if raw[index] not in "[{":
+            index += 1
+            continue
+        try:
+            value, end = decoder.raw_decode(raw, index)
+        except json.JSONDecodeError:
+            index += 1
+            continue
+        values.append(value)
+        index = max(end, index + 1)
+    return values
+
+
+def _parse_json_array(raw: str) -> list[dict[str, Any]]:
+    """Parse a model response into entity objects.
+
+    Accepts a JSON array, a markdown fence around one, an object that wraps
+    the array, and a single entity object (what Ollama JSON mode emits).
+    Dicts that are not entities are dropped.
+    """
+    text = _strip_markdown_fence(raw.strip())
+    for value in _json_values(text):
+        items = _entities_from_value(value)
+        if items:
+            return items
+    return []
 
 
 def _surfaces_to_results(
@@ -347,27 +451,110 @@ def is_loopback_url(url: str) -> bool:
     return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 
 
-def _call_ollama(prompt: str, model: str, base_url: str) -> str:
+def _ollama_payload(
+    model: str, prompt: str, *, schema: bool, think: bool
+) -> dict[str, Any]:
+    """Body for /api/generate. format is a schema array, never the string json."""
+    payload: dict[str, Any] = {
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"temperature": 0},
+    }
+    if schema:
+        payload["format"] = _OLLAMA_ENTITY_SCHEMA
+    if think:
+        # False disables reasoning tokens. The key is omitted on retry when
+        # an older server rejects it.
+        payload["think"] = False
+    return payload
+
+
+def _ollama_drop_rejected(
+    message: str, *, schema: bool, think: bool
+) -> tuple[bool, bool] | None:
+    """Next (schema, think) flags after HTTP 400, or None if nothing to drop.
+
+    A message that names think or format/schema drops those fields. An
+    opaque 400 drops the schema first, then think, so a server that only
+    dislikes one of them keeps the other.
+    """
+    text = message.lower()
+    drop_schema = schema and ("format" in text or "schema" in text)
+    drop_think = think and "think" in text
+    if not drop_schema and not drop_think:
+        if schema:
+            drop_schema = True
+        elif think:
+            drop_think = True
+        else:
+            return None
+    nxt = (schema and not drop_schema, think and not drop_think)
+    if nxt == (schema, think):
+        return None
+    return nxt
+
+
+def _http_error_text(exc: Any) -> str:
+    raw: Any = b""
+    try:
+        raw = exc.read() or b""
+    except Exception:
+        raw = b""
+    finally:
+        close = getattr(exc, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                pass
+    if isinstance(raw, (bytes, bytearray)):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(raw)
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict) and parsed.get("error"):
+        text = str(parsed["error"])
+    reason = getattr(exc, "reason", "") or getattr(exc, "msg", "") or ""
+    return f"{text}\n{reason}".strip()
+
+
+def _post_ollama(base_url: str, payload: dict[str, Any]) -> str:
     import urllib.request
 
-    payload = json.dumps(
-        {
-            "model": model,
-            "prompt": prompt,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0},
-        }
-    ).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}/api/generate",
-        data=payload,
+        data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=120) as resp:
         body = json.loads(resp.read().decode("utf-8"))
     return str(body.get("response") or "[]")
+
+
+def _call_ollama(prompt: str, model: str, base_url: str) -> str:
+    import urllib.error
+
+    schema = True
+    think = True
+    while True:
+        payload = _ollama_payload(model, prompt, schema=schema, think=think)
+        try:
+            return _post_ollama(base_url, payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            message = _http_error_text(exc)
+            nxt = _ollama_drop_rejected(message, schema=schema, think=think)
+            if nxt is None:
+                raise
+            schema, think = nxt
+            detail = message.splitlines()[0][:180] if message else "HTTP 400"
+            logger.debug("Ollama rejected the generate request (%s); retrying", detail)
 
 
 def llm_entity_results(
