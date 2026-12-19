@@ -137,7 +137,7 @@ anonymize-gui
 
 ### One-shot release build (copy-paste)
 
-Run on a **Windows** PC on the **same commit as the Mac release** (usually tag `v1.5.1` or `main` after the version bump):
+Run on a **Windows** PC on the **same commit as the Mac release** (usually tag `v1.5.2` or `main` after the version bump):
 
 ```powershell
 # 0) Clone or update (same commit as the Mac release)
@@ -145,9 +145,9 @@ git clone https://github.com/arcane-tl/anonymizer.git
 cd anonymizer
 # or:  cd path\to\anonymizer
 git fetch --tags
-git checkout v1.5.1   # or: git checkout main && git pull
+git checkout v1.5.2   # or: git checkout main && git pull
 
-# Confirm version (must match the release tag, e.g. 1.5.1)
+# Confirm version (must match the release tag, e.g. 1.5.2)
 Select-String -Path pyproject.toml -Pattern '^version\s*='
 # 1) Prerequisites (once per machine)
 #    - Python 3.11+ on the *build host* (for PyInstaller + wheel)

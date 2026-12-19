@@ -92,7 +92,7 @@ Preferred:
 ```bash
 ./packaging/homebrew/sync-tap.sh
 # after a release, optionally:
-./packaging/homebrew/sync-tap.sh --commit "anonymizer 1.5.1"
+./packaging/homebrew/sync-tap.sh --commit "anonymizer 1.5.2"
 git -C "$(brew --repository arcane-tl/anonymizer)" push origin HEAD
 ```
 
