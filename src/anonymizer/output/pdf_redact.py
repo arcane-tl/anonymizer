@@ -7,6 +7,8 @@ from pathlib import Path
 
 from anonymizer.anonymize.surfaces import (
     RedactSurface,
+    form_in_text,
+    is_bounded_word_form,
     surface_search_variants,
 )
 from anonymizer.output.native_stats import NativeRedactStats
@@ -271,6 +273,85 @@ def _redact_letterhead_images(
     return n
 
 
+def _word_core(word: str) -> str:
+    """Drop punctuation PyMuPDF glues onto a word, keep an internal hyphen."""
+    core = word
+    while core and not (core[-1].isalnum() or core[-1] in "-'\u2019"):
+        core = core[:-1]
+    return core
+
+
+def _word_covering_rect(rect, words) -> str | None:
+    """Return the page word whose box contains most of *rect*.
+
+    ``search_for`` reports the glyphs of a hit, so ``Matti`` inside ``Mattila``
+    is a prefix of the word box. The word string is what decides the boundary.
+    """
+    try:
+        search_area = float(rect.get_area())
+    except Exception:  # noqa: BLE001
+        search_area = 0.0
+    if search_area <= 0:
+        return None
+    import pymupdf as fitz
+
+    best_text: str | None = None
+    best_area = 0.0
+    for word in words:
+        try:
+            word_rect = fitz.Rect(word[:4])
+            overlap = rect & word_rect
+            if overlap is None or overlap.is_empty:
+                continue
+            area = float(overlap.get_area())
+        except Exception:  # noqa: BLE001
+            continue
+        if area > best_area:
+            best_area = area
+            best_text = str(word[4])
+    if best_text is None or best_area / search_area < 0.5:
+        return None
+    return best_text
+
+
+def _hit_respects_word_boundary(variant: str, word: str) -> bool:
+    """True when *variant* is this word, or one piece of a split compound.
+
+    ``Matti`` inside ``Mattila`` is false. A line-broken ``ETA-maat`` is
+    searched as ``ETAmaat`` and comes back as the separate words ``ETA-``
+    and ``maat``; those pieces are kept.
+    """
+    if form_in_text(word, variant):
+        return True
+    core = _word_core(word)
+    if core != word and form_in_text(core, variant):
+        return True
+    plain_word = core.replace("-", "").replace("\u00ad", "")
+    plain_variant = variant.replace("-", "").replace("\u00ad", "")
+    if not plain_word or len(plain_variant) <= len(plain_word):
+        return False
+    if core.startswith(variant):
+        return False
+    return plain_variant.startswith(plain_word) or plain_variant.endswith(plain_word)
+
+
+def _search_variant_rects(page, variant: str, words: list) -> list:
+    """Rectangles for *variant*, dropping partial-word hits of a name token."""
+    try:
+        rects = page.search_for(variant)
+    except Exception as exc:  # noqa: BLE001 — layout quirks
+        logger.debug("search_for failed for %r: %s", variant[:40], exc)
+        return []
+    if not is_bounded_word_form(variant):
+        return list(rects)
+    kept = []
+    for rect in rects:
+        word = _word_covering_rect(rect, words)
+        if word is not None and _hit_respects_word_boundary(variant, word):
+            kept.append(rect)
+    return kept
+
+
 def redact_pdf(
     source: Path,
     surfaces: list[RedactSurface],
@@ -329,16 +410,15 @@ def redact_pdf(
 
         found_surfaces: set[str] = set()
         for page in doc:
+            try:
+                page_words = page.get_text("words") or []
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("page words failed: %s", exc)
+                page_words = []
             for surface in all_surfaces:
                 page_hits = 0
                 for variant in surface_search_variants(surface.clear):
-                    try:
-                        rects = page.search_for(variant)
-                    except Exception as exc:  # noqa: BLE001 — layout quirks
-                        logger.debug(
-                            "search_for failed for %r: %s", variant[:40], exc
-                        )
-                        continue
+                    rects = _search_variant_rects(page, variant, page_words)
                     for rect in rects:
                         page.add_redact_annot(rect, fill=fill)
                         page_hits += 1

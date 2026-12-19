@@ -8,6 +8,7 @@ from pathlib import Path
 
 from anonymizer.anonymize.surfaces import (
     RedactSurface,
+    find_surface_spans,
     surface_search_variants,
 )
 from anonymizer.output.native_stats import NativeRedactStats
@@ -27,17 +28,12 @@ def _find_match_spans(full: str, clear: str) -> list[tuple[int, int]]:
     for variant in variants:
         if not variant:
             continue
-        start = 0
-        while True:
-            i = full.find(variant, start)
-            if i < 0:
-                break
-            j = i + len(variant)
-            if not any(occupied[i:j]):
-                spans.append((i, j))
-                for k in range(i, j):
-                    occupied[k] = True
-            start = i + 1
+        for i, j in find_surface_spans(full, variant):
+            if any(occupied[i:j]):
+                continue
+            spans.append((i, j))
+            for k in range(i, j):
+                occupied[k] = True
     spans.sort()
     return spans
 

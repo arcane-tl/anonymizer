@@ -108,6 +108,28 @@ def test_split_block_middle_name_token():
     assert "KORHONEN" not in out_b
 
 
+def test_short_person_alias_does_not_eat_a_longer_word():
+    """Inflected aliases stay on a token boundary."""
+    from anonymizer.anonymize.engine import apply_known_surfaces
+    from anonymizer.anonymize.mapping import EntityMap
+
+    em = EntityMap()
+    em.bind_equivalent("PERSON", "Matti Virtanen", ["Matti", "Matin", "Matille"])
+    text = (
+        "Matti Virtanen ja Matin sopimus. Mattila Oy voittaa. "
+        "Palaveri on Matinkylässä. Matille soitettiin."
+    )
+    out = apply_known_surfaces(text, em, style="placeholder")
+    assert "Mattila Oy" in out
+    assert "Matinkylässä" in out
+    assert "[PERSON_1]la" not in out
+    assert "[PERSON_1]kylässä" not in out
+    assert "Matti Virtanen" not in out
+    assert "Matin sopimus" not in out
+    assert "Matille" not in out
+    assert out.count("[PERSON_1]") >= 3
+
+
 def test_postinumero_city_line_fully_redacted():
     blocks = [
         "Nimi:\nAlice Example",

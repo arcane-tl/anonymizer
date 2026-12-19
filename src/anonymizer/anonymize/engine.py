@@ -1991,14 +1991,15 @@ def apply_known_surfaces(
         ((placeholder, original) for placeholder, original in entity_map.reverse.items()),
         key=lambda kv: (-len(kv[1]), kv[0]),
     )
+    from anonymizer.anonymize.surfaces import replace_surface_form
+
     out = text
     for placeholder, original in combined:
         if not original:
             continue
         replacement = "" if style == "remove" else placeholder
         for form in _surface_search_forms(original):
-            if form in out:
-                out = out.replace(form, replacement)
+            out = replace_surface_form(out, form, replacement)
         flex = _flexible_token_pattern(original)
         if flex is not None and flex.search(out):
             out = flex.sub(replacement, out)

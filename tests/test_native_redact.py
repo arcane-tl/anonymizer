@@ -325,6 +325,65 @@ def test_pdf_scrub_forms_and_annots(tmp_path: Path) -> None:
     assert stats.residuals_found == 0
 
 
+def test_docx_redact_keeps_compound_words(tmp_path: Path) -> None:
+    from docx import Document
+
+    src = tmp_path / "in.docx"
+    dest = tmp_path / "out.docx"
+    doc = Document()
+    doc.add_paragraph(
+        "Matti Virtanen ja Matin sopimus. Mattila Oy voittaa. "
+        "Palaveri on Matinkylässä. Matille soitettiin."
+    )
+    doc.save(src)
+    surfaces = [
+        RedactSurface(clear="Matti Virtanen", placeholder="[PERSON_1]"),
+        RedactSurface(clear="Matille", placeholder="[PERSON_1]"),
+        RedactSurface(clear="Matin", placeholder="[PERSON_1]"),
+        RedactSurface(clear="Matti", placeholder="[PERSON_1]"),
+    ]
+    stats = redact_docx(src, surfaces, dest, style="placeholder")
+    body = "\n".join(paragraph.text for paragraph in Document(str(dest)).paragraphs)
+    assert "Mattila Oy" in body
+    assert "Matinkylässä" in body
+    assert "[PERSON_1]la" not in body
+    assert "[PERSON_1]kylässä" not in body
+    assert "Matti Virtanen" not in body
+    assert "Matille" not in body
+    assert stats.residuals_found == 0
+
+
+def test_pdf_redact_keeps_compound_words(tmp_path: Path) -> None:
+    import pymupdf as fitz
+
+    src = tmp_path / "in.pdf"
+    dest = tmp_path / "out.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 72),
+        "Matti Virtanen ja Matin sopimus. Mattila Oy voittaa. "
+        "Palaveri on Matinkylässä. Matille soitettiin.",
+    )
+    doc.save(src)
+    doc.close()
+    surfaces = [
+        RedactSurface(clear="Matti Virtanen", placeholder="[PERSON_1]"),
+        RedactSurface(clear="Matille", placeholder="[PERSON_1]"),
+        RedactSurface(clear="Matin", placeholder="[PERSON_1]"),
+        RedactSurface(clear="Matti", placeholder="[PERSON_1]"),
+    ]
+    stats = redact_pdf(src, surfaces, dest)
+    after = fitz.open(dest)
+    text = after[0].get_text()
+    after.close()
+    assert "Mattila" in text
+    assert "Matinkylässä" in text
+    assert "Matti Virtanen" not in text
+    assert "Matille" not in text
+    assert stats.residuals_found == 0
+
+
 def test_docx_redact_placeholder(tmp_path: Path) -> None:
     from docx import Document
 

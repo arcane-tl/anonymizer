@@ -13,6 +13,7 @@ from pathlib import Path
 
 from anonymizer.anonymize.surfaces import (
     RedactSurface,
+    form_in_text,
     surface_appears_in_text,
     surface_search_variants,
 )
@@ -30,9 +31,9 @@ def _surface_in_haystack(haystack: str, clear: str) -> bool:
         return True
     # Raw bytes / compressed XML may not match repaired variants — try literals
     for variant in surface_search_variants(clear):
-        if variant and variant in haystack:
+        if variant and form_in_text(haystack, variant):
             return True
-        if variant and variant.casefold() in haystack.casefold():
+        if variant and form_in_text(haystack, variant, casefold=True):
             return True
     return False
 

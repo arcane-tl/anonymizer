@@ -172,6 +172,90 @@ def _url_wrap_variants(text: str) -> list[str]:
     return out
 
 
+def is_bounded_word_form(form: str) -> bool:
+    """True when *form* is a single word that must not match inside a longer one.
+
+    Emails, URLs, numbers, and multi-token spans keep ordinary substring
+    search. A name inflection (``Matti``, ``Matille``, ``José``) does not.
+    """
+    if not form or any(ch.isspace() for ch in form):
+        return False
+    has_letter = False
+    for ch in form:
+        if ch.isalpha():
+            has_letter = True
+            continue
+        if ch in "'\u2019-":
+            continue
+        return False
+    return has_letter
+
+
+def _binds_token_edge(ch: str) -> bool:
+    """Letter, digit, apostrophe, or hyphen — the characters that glue a word."""
+    return ch.isalpha() or ch.isdigit() or ch in "'\u2019-"
+
+
+def span_is_token_bounded(text: str, start: int, end: int) -> bool:
+    """True when ``text[start:end]`` is not touching a word character."""
+    if start < 0 or end > len(text) or start >= end:
+        return False
+    if start > 0 and _binds_token_edge(text[start - 1]):
+        return False
+    if end < len(text) and _binds_token_edge(text[end]):
+        return False
+    return True
+
+
+def find_surface_spans(text: str, form: str) -> list[tuple[int, int]]:
+    """Non-overlapping matches of *form* in *text*.
+
+    Word-like forms must sit on a token boundary. Other forms match as
+    substrings, same as before.
+    """
+    if not form or not text:
+        return []
+    bounded = is_bounded_word_form(form)
+    spans: list[tuple[int, int]] = []
+    start = 0
+    width = len(form)
+    while True:
+        found = text.find(form, start)
+        if found < 0:
+            break
+        end = found + width
+        if not bounded or span_is_token_bounded(text, found, end):
+            spans.append((found, end))
+            start = end
+        else:
+            start = found + 1
+    return spans
+
+
+def replace_surface_form(text: str, form: str, replacement: str) -> str:
+    """Replace *form* in *text*, honouring token boundaries for words."""
+    spans = find_surface_spans(text, form)
+    if not spans:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        parts.append(text[cursor:start])
+        parts.append(replacement)
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def form_in_text(text: str, form: str, *, casefold: bool = False) -> bool:
+    """True when *form* occurs in *text* under the same rules as replacement."""
+    if not form or not text:
+        return False
+    if casefold:
+        return bool(find_surface_spans(text.casefold(), form.casefold()))
+    return bool(find_surface_spans(text, form))
+
+
 def surface_appears_in_text(haystack: str, clear: str) -> bool:
     """True if *clear* (or a search variant) remains in extracted *haystack*."""
     if not clear or not haystack:
@@ -185,13 +269,13 @@ def surface_appears_in_text(haystack: str, clear: str) -> bool:
         corpora = (haystack,)
     for corpus in corpora:
         for variant in surface_search_variants(clear):
-            if variant in corpus:
+            if form_in_text(corpus, variant):
                 return True
         norm_h = " ".join(corpus.split())
         if not norm_h:
             continue
         for variant in surface_search_variants(clear):
             norm_v = " ".join(variant.split())
-            if norm_v and norm_v in norm_h:
+            if norm_v and form_in_text(norm_h, norm_v):
                 return True
     return False
