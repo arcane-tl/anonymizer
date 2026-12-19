@@ -25,6 +25,7 @@ from anonymizer.anonymize.engine import (
 from anonymizer.anonymize.hf_models import split_model_id
 from anonymizer.anonymize.ner_meta import (
     META_GLINER_AGREE,
+    META_GLINER_ALIAS,
     META_GLINER_RAW,
     get_meta,
     get_source,
@@ -388,6 +389,46 @@ def test_gliner_status_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ok is False
     assert detail.startswith("optional — ")
     assert "not prepared" in detail
+
+
+def test_gliner_alias_does_not_corroborate_its_source() -> None:
+    text = "Jane Smith signed the copy."
+    end = text.index(" signed")
+    gliner_hit = _hit("PERSON", 0, end, 0.74, "gliner")
+    derived = _hit("PERSON", 0, end, 0.9, "person_alias")
+    set_meta(derived, **{META_GLINER_ALIAS: True})
+    decided = _apply_gliner_policy(text, [gliner_hit, derived], auto_mode="corroborate")
+    assert is_proposal(decided[0]) is True
+
+    real = _hit("PERSON", 0, end, 0.9, "person_alias")
+    gliner_hit = _hit("PERSON", 0, end, 0.74, "gliner")
+    kept = _apply_gliner_policy(text, [gliner_hit, real], auto_mode="corroborate")
+    assert is_proposal(kept[0]) is False
+
+
+def test_uncorroborated_gliner_hit_does_not_self_promote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Jane Smith signed the copy. Jane called later."
+    start = text.index("Jane Smith")
+    end = start + len("Jane Smith")
+    hit = _hit("PERSON", start, end, 0.9, "gliner")
+    set_meta(hit, **{META_GLINER_RAW: 0.9})
+    monkeypatch.setattr(
+        "anonymizer.anonymize.engine._spacy_ner_results",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        "anonymizer.anonymize.gliner_ner.gliner_entity_results",
+        lambda *_args, **_kwargs: [hit],
+    )
+    results, _decision = DocumentAnonymizer(
+        _cfg(use_gliner=True, lang="en")
+    ).analyze_text(text, lang_flag="en", report_phases=False)
+    gliner_hits = [item for item in results if get_source(item) == "gliner"]
+    assert len(gliner_hits) == 1
+    assert is_proposal(gliner_hits[0]) is True
+    assert not any(get_source(item) == "person_alias" for item in results)
 
 
 def test_gliner_cache_dir_rejects_traversal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

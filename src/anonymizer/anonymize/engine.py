@@ -1578,7 +1578,12 @@ def _apply_gliner_policy(
     proposal_score: float = 0.55,
 ) -> list[RecognizerResult]:
     """Turn surviving GLiNER hits into proposals unless policy says otherwise."""
-    from anonymizer.anonymize.ner_meta import get_source, set_proposal
+    from anonymizer.anonymize.ner_meta import (
+        META_GLINER_ALIAS,
+        get_meta,
+        get_source,
+        set_proposal,
+    )
 
     mode = (auto_mode or "corroborate").strip().casefold()
     if mode not in {"corroborate", "always", "never"}:
@@ -1608,9 +1613,14 @@ def _apply_gliner_policy(
             overlaps = not (other.end <= hit.start or other.start >= hit.end)
             if not (overlaps or same_surface):
                 continue
-            if _source_family(get_source(other)) in _GLINER_CORROBORATORS:
-                corroborated = True
-                break
+            family = _source_family(get_source(other))
+            if family not in _GLINER_CORROBORATORS:
+                continue
+            # An alias emitted from this GLiNER hit is not outside evidence.
+            if family == "person_alias" and get_meta(other, META_GLINER_ALIAS):
+                continue
+            corroborated = True
+            break
         if corroborated:
             set_proposal(hit, False)
         else:
@@ -2256,8 +2266,9 @@ class DocumentAnonymizer:
         merged = _allowlist_filter(text, merged, self.config.allowlist)
 
         # spaCy soft types: proposal unless corroborated (config).
-        # Person aliases run after that, so only confirmed names seed a cluster.
-        # GLiNER policy runs last so a person-alias span can corroborate it.
+        # GLiNER policy runs before person aliases so an uncorroborated
+        # GLiNER name cannot seed a cluster and then corroborate itself.
+        # A person_alias span that a GLiNER seed produced is also ignored.
         auto_mode = getattr(self.config, "spacy_auto_redact", "corroborated") or "corroborated"
         prop_score = float(getattr(self.config, "spacy_proposal_score", 0.55) or 0.55)
         gliner_mode = (
@@ -2269,6 +2280,12 @@ class DocumentAnonymizer:
             auto_mode=auto_mode,
             proposal_score=prop_score,
         )
+        merged = _apply_gliner_policy(
+            text,
+            merged,
+            auto_mode=gliner_mode,
+            proposal_score=prop_score,
+        )
         if "PERSON" in entities:
             from anonymizer.anonymize.person_aliases import propagate_person_aliases
 
@@ -2277,12 +2294,6 @@ class DocumentAnonymizer:
                 text, merged, langs=list(decision.nlp_passes)
             )
             merged = _allowlist_filter(text, merged, self.config.allowlist)
-        merged = _apply_gliner_policy(
-            text,
-            merged,
-            auto_mode=gliner_mode,
-            proposal_score=prop_score,
-        )
         return merged, decision
 
     def anonymize_text(

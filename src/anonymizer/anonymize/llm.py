@@ -169,13 +169,19 @@ def chunk_text(
         chunks.append(TextChunk(start, end, text[start:end]))
         if end >= n:
             break
-        next_start = end - overlap
-        if next_start <= start:
+        # Never hand the next chunk a start that is still at this one.
+        # A snap can make the piece shorter than the configured overlap.
+        emitted = end - start
+        if emitted <= 1:
             next_start = end
         else:
+            keep = min(overlap, emitted - 1)
+            next_start = end - keep
             nudged = _snap_forward(text, next_start, end)
-            if nudged > start:
+            if start < nudged < end:
                 next_start = nudged
+        if next_start <= start:
+            next_start = end
         start = next_start
     return chunks
 

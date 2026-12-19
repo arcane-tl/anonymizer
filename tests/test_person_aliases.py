@@ -400,3 +400,72 @@ def test_english_possessive_links_without_voikko(monkeypatch: pytest.MonkeyPatch
     bindings = person_alias_bindings(text, results, langs=["en"])
     assert bindings[0].primary == "Jane Smith"
     assert "Jane's" in bindings[0].aliases
+
+
+def test_accented_name_token_stays_whole() -> None:
+    from anonymizer.anonymize.person_aliases import _tokens
+
+    surfaces = [token.surface for token in _tokens("José García signed the copy.")]
+    assert "José" in surfaces
+    assert "García" in surfaces
+    assert "Jos" not in surfaces
+
+
+def test_legal_form_span_is_not_replaced_by_a_person_alias() -> None:
+    text = "Väinö Lähde perusti Väinö Lähde Oy ja jatkaa työtä."
+    start = text.index("Väinö Lähde Oy")
+    org = RecognizerResult(
+        entity_type="ORG",
+        start=start,
+        end=start + len("Väinö Lähde Oy"),
+        score=0.8,
+    )
+    set_source(org, "spacy:fi")
+    results = propagate_person_aliases(
+        text, [_person(text, "Väinö Lähde"), org], langs=["fi"]
+    )
+    assert any(hit.entity_type == "ORG" and hit.start == start for hit in results)
+    oy_at = text.index("Oy")
+    assert not any(
+        hit.entity_type == "PERSON" and hit.start <= oy_at < hit.end for hit in results
+    )
+
+
+def test_org_stem_span_is_not_replaced_by_a_person_alias() -> None:
+    text = "Väinö Lähde vastaa. Väinö Lähteen hyväksyi sen."
+    start = text.index("Väinö Lähteen")
+    org = RecognizerResult(
+        entity_type="ORG",
+        start=start,
+        end=start + len("Väinö Lähteen"),
+        score=0.8,
+    )
+    set_source(org, "org_stem")
+    results = propagate_person_aliases(
+        text, [_person(text, "Väinö Lähde"), org], langs=["fi"]
+    )
+    assert not _exact(text, results, "Väinö Lähteen")
+    assert any(hit.entity_type == "ORG" and hit.start == start for hit in results)
+
+
+def test_confirmed_surname_is_not_downgraded_to_a_proposal() -> None:
+    text = "Väinö Lähde hyväksyi kuvauksen. Lähde oli paikalla."
+    start = text.index("Lähde oli")
+    confirmed = RecognizerResult(
+        entity_type="PERSON",
+        start=start,
+        end=start + len("Lähde"),
+        score=0.95,
+    )
+    set_source(confirmed, "spacy:fi")
+    results = propagate_person_aliases(
+        text, [_person(text, "Väinö Lähde"), confirmed], langs=["fi"]
+    )
+    hits = [
+        hit
+        for hit in results
+        if hit.start == start and text[hit.start : hit.end] == "Lähde"
+    ]
+    assert len(hits) == 1
+    assert not is_proposal(hits[0])
+    assert hits[0].score >= 0.9

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from presidio_analyzer import RecognizerResult
 
 from anonymizer.anonymize.ner_meta import (
+    META_GLINER_ALIAS,
     META_SINGLE_TOKEN,
     META_SOURCE,
     get_source,
@@ -23,10 +24,13 @@ from anonymizer.anonymize.ner_meta import (
     set_proposal,
 )
 
+# Unicode letters, with an apostrophe or hyphen inside the token.
+# ``_tokens`` keeps a token only when it starts with an uppercase letter,
+# so ``José`` stays whole and ``sami`` is still ignored.
 _TOKEN_RE = re.compile(
-    r"(?<![A-Za-zÅÄÖåäö0-9])"
-    r"([A-ZÅÄÖ](?:[A-Za-zÅÄÖåäö]|['\u2019-])*)"
-    r"(?![A-Za-zÅÄÖåäö0-9])"
+    r"(?<![^\W_])(?<!['\u2019-])"
+    r"([^\W\d_](?:[^\W\d_]|['\u2019-])*)"
+    r"(?![^\W_])(?!['\u2019-])"
 )
 _POSSESSIVE_RE = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE)
 _MIN_LETTERS = 3
@@ -74,6 +78,8 @@ class _Cluster:
     given_display: tuple[str, ...]
     surname_display: str
     surfaces: list[str] = field(default_factory=list)
+    # True while every seed of this cluster came from a GLiNER hit.
+    gliner_only: bool = False
 
     @property
     def key(self) -> tuple[tuple[str, ...], str]:
@@ -154,10 +160,13 @@ def _resolve_surface(surface: str, *, use_voikko: bool, nlp) -> _Resolved | None
 
 
 def _tokens(text: str) -> list[_Token]:
-    return [
-        _Token(match.start(1), match.end(1), match.group(1))
-        for match in _TOKEN_RE.finditer(text)
-    ]
+    found: list[_Token] = []
+    for match in _TOKEN_RE.finditer(text):
+        surface = match.group(1)
+        if not surface[:1].isupper():
+            continue
+        found.append(_Token(match.start(1), match.end(1), surface))
+    return found
 
 
 def _gap(text: str, left: _Token, right: _Token) -> str:
@@ -326,6 +335,7 @@ def _seed_clusters(
             )
             key = (given_key, surname_key)
             surface = text[window.start : window.end]
+            from_gliner = get_source(hit) == "gliner"
             cluster = by_key.get(key)
             if cluster is None:
                 cluster = _Cluster(
@@ -334,10 +344,13 @@ def _seed_clusters(
                     given_display=given_display,
                     surname_display=surname_display,
                     surfaces=[surface],
+                    gliner_only=from_gliner,
                 )
                 by_key[key] = cluster
                 clusters.append(cluster)
             else:
+                if not from_gliner:
+                    cluster.gliner_only = False
                 cluster.add_surface(surface)
     return clusters
 
@@ -448,20 +461,29 @@ def _drop_covered(
     return kept
 
 
-def _make_span(start: int, end: int, *, single: bool, proposal: bool) -> RecognizerResult:
+def _make_span(
+    start: int,
+    end: int,
+    *,
+    single: bool,
+    proposal: bool,
+    gliner_alias: bool = False,
+) -> RecognizerResult:
     span = RecognizerResult(
         entity_type="PERSON",
         start=start,
         end=end,
         score=PERSON_ALIAS_PROPOSAL_SCORE if proposal else PERSON_ALIAS_SCORE,
     )
-    set_meta(
-        span,
-        **{
-            META_SOURCE: "person_alias",
-            META_SINGLE_TOKEN: single,
-        },
-    )
+    meta = {
+        META_SOURCE: "person_alias",
+        META_SINGLE_TOKEN: single,
+    }
+    if gliner_alias:
+        # This span exists only because a GLiNER hit seeded the cluster.
+        # It must not count as outside evidence for that hit.
+        meta[META_GLINER_ALIAS] = True
+    set_meta(span, **meta)
     if proposal:
         set_proposal(span, True)
     return span
@@ -469,6 +491,10 @@ def _make_span(start: int, end: int, *, single: bool, proposal: bool) -> Recogni
 
 def _mark_existing(hit: RecognizerResult, *, proposal: bool) -> None:
     if proposal:
+        # A span that already cleared the proposal gate stays cleared.
+        # Newly discovered standalone tokens are added by the caller.
+        if not is_proposal(hit):
+            return
         set_proposal(hit, True)
         hit.score = min(float(hit.score), PERSON_ALIAS_PROPOSAL_SCORE)
         return
@@ -553,7 +579,13 @@ def propagate_person_aliases(
         )
         if existing is None:
             updated.append(
-                _make_span(window.start, window.end, single=False, proposal=False)
+                _make_span(
+                    window.start,
+                    window.end,
+                    single=False,
+                    proposal=False,
+                    gliner_alias=cluster.gliner_only,
+                )
             )
         else:
             _mark_existing(existing, proposal=False)
@@ -593,7 +625,13 @@ def propagate_person_aliases(
         )
         if existing is None:
             updated.append(
-                _make_span(window.start, window.end, single=True, proposal=proposal)
+                _make_span(
+                    window.start,
+                    window.end,
+                    single=True,
+                    proposal=proposal,
+                    gliner_alias=hits[0].gliner_only,
+                )
             )
         else:
             _mark_existing(existing, proposal=proposal)

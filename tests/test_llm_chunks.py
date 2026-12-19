@@ -190,6 +190,27 @@ def test_yaml_rejects_bad_chunk_settings(tmp_path: Path) -> None:
     path.write_text("llm_chunk_overlap: 12000\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(path)
+    path.write_text("llm_chunk_chars: 12000\nllm_chunk_overlap: 8000\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+    path.write_text("llm_chunk_chars: 12000\nllm_chunk_overlap: 6000\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_overlap_is_kept_when_the_snap_is_short() -> None:
+    """A cut in the back half must not drop the overlap on the floor."""
+    from anonymizer.anonymize.llm import chunk_text
+
+    text = ("A" * 500) + "\n\n" + ("B" * 2000)
+    chunks = chunk_text(text, max_chars=1000, overlap=800)
+    assert len(chunks) >= 2
+    assert chunks[1].start < chunks[0].end
+    assert chunks[0].end - chunks[1].start >= 1
+    for earlier, later in zip(chunks, chunks[1:]):
+        assert later.start > earlier.start
+        if later.start < earlier.end:
+            assert earlier.end - later.start >= 1
 
 
 def test_ollama_default_is_gemma4_e4b(monkeypatch: pytest.MonkeyPatch) -> None:

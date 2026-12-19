@@ -297,9 +297,11 @@ def validate_llm_chunking(chunk_chars: int, chunk_overlap: int) -> None:
         raise ConfigError(
             f"llm_chunk_overlap must be zero or positive, got {chunk_overlap}."
         )
-    if chunk_overlap >= chunk_chars:
+    # A snapped chunk is at least half of llm_chunk_chars. A larger overlap
+    # is dropped on that cut, so the next chunk can miss the entity.
+    if chunk_overlap >= chunk_chars // 2:
         raise ConfigError(
-            f"llm_chunk_overlap ({chunk_overlap}) must be smaller than "
+            f"llm_chunk_overlap ({chunk_overlap}) must be smaller than half of "
             f"llm_chunk_chars ({chunk_chars})."
         )
 

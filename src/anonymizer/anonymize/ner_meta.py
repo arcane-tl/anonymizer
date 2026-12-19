@@ -17,6 +17,8 @@ META_PROPOSAL = "anonymizer_proposal"
 META_LANG = "anonymizer_lang"
 META_GLINER_RAW = "anonymizer_gliner_raw"
 META_GLINER_AGREE = "anonymizer_gliner_agree"
+# person_alias span seeded only by a GLiNER hit. It cannot corroborate that hit.
+META_GLINER_ALIAS = "anonymizer_gliner_alias"
 META_VOIKKO_ETUNIMI = "anonymizer_voikko_etunimi"
 
 
