@@ -20,6 +20,7 @@ def test_format_sources_chip():
     assert format_sources_chip(["spacy:fi", "pattern:CompanyRecognizer"]) == "spaCy · pattern"
     assert format_sources_chip([]) == ""
     assert format_sources_chip(["denylist", "org_stem"]) == "deny · stem"
+    assert format_sources_chip(["person_alias"]) == "alias"
 
 
 def test_write_run_debug_log(tmp_path: Path, monkeypatch):

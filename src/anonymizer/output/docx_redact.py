@@ -480,12 +480,15 @@ def redact_docx(
         return stats
 
     found: set[str] = set()
-    seen_p: set[int] = set()
+    # Keep the element objects, not their id(). lxml drops the Python proxy
+    # when nothing else references it, and a later table-cell proxy can be
+    # allocated at the same address. An id() set then skips that cell.
+    seen_p: set[object] = set()
     for paragraph in _iter_all_paragraphs(doc):
         try:
-            key = id(paragraph._element)  # noqa: SLF001
+            key = paragraph._element  # noqa: SLF001
         except Exception:  # noqa: BLE001
-            key = id(paragraph)
+            key = paragraph
         if key in seen_p:
             continue
         seen_p.add(key)

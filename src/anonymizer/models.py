@@ -77,3 +77,5 @@ class AnonymizeResult:
     proposals: dict[str, str] = field(default_factory=dict)
     # placeholder → FP-log metadata for Review keep-clear instrumentation
     hit_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # placeholder → inflected surfaces that share it (native scrub)
+    alias_surfaces: dict[str, list[str]] = field(default_factory=dict)

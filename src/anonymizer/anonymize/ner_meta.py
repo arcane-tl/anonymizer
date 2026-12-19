@@ -17,6 +17,7 @@ META_PROPOSAL = "anonymizer_proposal"
 META_LANG = "anonymizer_lang"
 META_GLINER_RAW = "anonymizer_gliner_raw"
 META_GLINER_AGREE = "anonymizer_gliner_agree"
+META_VOIKKO_ETUNIMI = "anonymizer_voikko_etunimi"
 
 
 def _meta(r: RecognizerResult) -> dict[str, Any]:

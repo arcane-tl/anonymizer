@@ -17,6 +17,7 @@ _SOURCE_FAMILY_LABELS = {
     "pattern": "pattern",
     "denylist": "deny",
     "org_stem": "stem",
+    "person_alias": "alias",
     "llm": "LLM",
     "gliner": "GLiNER",
     "finbert": "FinBERT",

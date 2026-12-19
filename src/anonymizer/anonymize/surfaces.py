@@ -22,20 +22,34 @@ class RedactSurface:
     placeholder: str  # e.g. [PERSON_1]
 
 
-def surfaces_from_mapping(mapping: dict[str, str]) -> list[RedactSurface]:
+def surfaces_from_mapping(
+    mapping: dict[str, str],
+    extra: dict[str, list[str]] | None = None,
+) -> list[RedactSurface]:
     """Build unique surfaces from placeholder→original map.
 
-    Longest cleartext first so multi-word ORGs are applied before substrings.
-    Empty / whitespace-only originals are dropped.
+    Longest cleartext first so multi-word names are applied before substrings.
+    Empty / whitespace-only originals are dropped. *extra* lists inflected
+    forms that share a placeholder but are not the canonical original.
+    Placeholders missing from *mapping* (dropped in review) are skipped.
     """
     seen: set[str] = set()
     items: list[RedactSurface] = []
-    for placeholder, original in mapping.items():
+
+    def add(placeholder: str, original: str) -> None:
         clear = (original or "").strip()
         if not clear or clear in seen:
-            continue
+            return
         seen.add(clear)
         items.append(RedactSurface(clear=clear, placeholder=placeholder))
+
+    for placeholder, original in mapping.items():
+        add(placeholder, original)
+    for placeholder, clears in (extra or {}).items():
+        if placeholder not in mapping:
+            continue
+        for original in clears:
+            add(placeholder, original)
     items.sort(key=lambda s: (-len(s.clear), s.clear.casefold()))
     return items
 

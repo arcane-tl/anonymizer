@@ -857,6 +857,11 @@ def _run_pipeline(
         # Snapshot mapping before any further changes — native redaction uses
         # cleartext originals from the (post-review) map.
         native_mapping = dict(result.mapping)
+        native_alias_surfaces = {
+            placeholder: list(clears)
+            for placeholder, clears in (result.alias_surfaces or {}).items()
+            if placeholder in native_mapping
+        }
         # Phones harvested from stripped PDF footer chrome (not in MD body).
         chrome_phones = list(
             (doc.extra or {}).get("dropped_chrome_phones") or []
@@ -997,6 +1002,7 @@ def _run_pipeline(
                     native_mapping,
                     redact_style=final_redact_style,
                     redact_letterhead_images=cfg.redact_letterhead_images,
+                    extra_surfaces=native_alias_surfaces,
                 )
             except Exception as exc:
                 console.print(

@@ -435,6 +435,43 @@ def test_docx_redacts_header_and_table(tmp_path: Path) -> None:
     assert "[PERSON_2]" in cell
 
 
+def test_docx_redacts_table_cell_after_many_body_paragraphs(tmp_path: Path) -> None:
+    """Body-paragraph proxies must not hide a later table cell.
+
+    lxml reuses the address of a freed paragraph proxy. Deduping the walk
+    with id() then skips the cell once enough paragraphs have been collected.
+    """
+    from docx import Document
+
+    src = tmp_path / "many.docx"
+    dest = tmp_path / "many.out.docx"
+    document = Document()
+    for index in range(80):
+        document.add_paragraph(
+            f"Kappale {index} sisältää tavallista sopimustekstiä numero {index}."
+        )
+    table = document.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "Jane Smith, pääarkkitehti"
+    document.save(src)
+
+    surfaces = [RedactSurface(clear="Jane Smith", placeholder="[PERSON_1]")]
+    for index in range(40):
+        surfaces.append(
+            RedactSurface(
+                clear=f"Olematonpitkäpinta{index:03d}xxxx",
+                placeholder=f"[X_{index}]",
+            )
+        )
+    surfaces.sort(key=lambda item: len(item.clear), reverse=True)
+    stats = redact_docx(src, surfaces, dest, style="placeholder")
+    assert "Jane Smith" not in stats.missed
+    assert stats.residuals_found == 0 or "Jane Smith" not in stats.residuals
+
+    out = Document(str(dest))
+    cell = out.tables[0].cell(0, 0).text
+    assert cell == "[PERSON_1], pääarkkitehti"
+
+
 def test_docx_redacts_comment_text(tmp_path: Path) -> None:
     from docx import Document
 

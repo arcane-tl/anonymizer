@@ -81,6 +81,8 @@ class EntityMap:
     _forward: dict[tuple[str, str], str] = field(default_factory=dict)
     # placeholder -> original first-seen text
     reverse: dict[str, str] = field(default_factory=dict)
+    # placeholder -> other surfaces that must be scrubbed in the native file
+    extra_clears: dict[str, list[str]] = field(default_factory=dict)
 
     # Optional EntityTypeRegistry for custom plugin labels
     registry: object | None = None
@@ -106,12 +108,18 @@ class EntityMap:
         """Map *aliases* to the same placeholder as *primary* (one party, many surfaces)."""
         ph = self.get_or_assign(entity_type, primary)
         label = placeholder_label(entity_type, self.registry)
+        primary_key = normalize_entity_text(self.reverse.get(ph, primary))
         for raw in aliases or []:
             a = (raw or "").strip()
             if not a:
                 continue
             key = (label, normalize_entity_text(a))
             self._forward[key] = ph
+            if key[1] == primary_key:
+                continue
+            bucket = self.extra_clears.setdefault(ph, [])
+            if a not in bucket:
+                bucket.append(a)
         return ph
 
     def counts_by_type(self) -> dict[str, int]:

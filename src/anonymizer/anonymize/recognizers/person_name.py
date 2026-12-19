@@ -50,7 +50,24 @@ def _looks_like_person_pair(last: str, first: str) -> bool:
         return False
     if first.casefold() in {"intent", "understanding", "majeure", "card"}:
         return False
+    # Both tokens are dictionary words and neither is a person name.
+    # An unknown token (no analysis, or Voikko missing) does not reject the pair,
+    # so a foreign surname next to a real given name still matches.
+    if _both_common_words(last, first):
+        return False
     return True
+
+
+def _both_common_words(last: str, first: str) -> bool:
+    from anonymizer.anonymize import voikko_fi
+
+    if not voikko_fi.voikko_available()[0]:
+        return False
+    last_name = voikko_fi.strict_person_reading(last)
+    first_name = voikko_fi.strict_person_reading(first)
+    if last_name is None or first_name is None:
+        return False
+    return not last_name and not first_name
 
 
 def find_person_names(text: str) -> list[tuple[int, int, str]]:

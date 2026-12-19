@@ -175,6 +175,7 @@ def write_native_redacted(
     *,
     redact_style: str = "placeholder",
     redact_letterhead_images: bool = False,
+    extra_surfaces: dict[str, list[str]] | None = None,
 ) -> NativeRedactStats | None:
     """Write redacted original-format file. Returns None if type unsupported."""
     source = Path(source)
@@ -182,7 +183,9 @@ def write_native_redacted(
     suf = native_suffix(source)
     if suf is None:
         return None
-    surfaces: list[RedactSurface] = surfaces_from_mapping(mapping)
+    surfaces: list[RedactSurface] = surfaces_from_mapping(
+        mapping, extra=extra_surfaces
+    )
     if suf == ".pdf":
         return redact_pdf(
             source,

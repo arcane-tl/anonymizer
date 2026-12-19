@@ -513,11 +513,13 @@ def _spacy_ner_results(
         META_SINGLE_TOKEN,
         META_SOURCE,
         META_SPACY_LABEL,
+        META_VOIKKO_ETUNIMI,
         set_meta,
     )
     from anonymizer.anonymize.voikko_fi import (
         all_tokens_common_finnish,
         is_common_finnish_word,
+        is_finnish_given_name,
     )
 
     try:
@@ -622,24 +624,36 @@ def _spacy_ner_results(
                     common = is_common_finnish_word(surface)
                     if common is True:
                         continue
+            given_name = False
             if mapped == "PERSON":
-                if span_toks and not any(t.pos_ == "PROPN" for t in span_toks):
-                    continue
-                if len(span_toks) == 1 and span_toks[0].pos_ in {"NOUN", "ADJ", "VERB"}:
-                    continue
-                if _looks_like_false_person(nlp, surface, span_toks):
-                    continue
-                if _is_contract_role_surface(surface):
-                    continue
-                propn_n = sum(1 for t in span_toks if t.pos_ == "PROPN")
-                if len(span_toks) == 1 or propn_n < 2:
-                    # Single-token (or single PROPN) needs context; else drop
-                    if not _person_context_ok(text, start, end):
+                # Voikko etunimi keeps a lone Finnish given name even when the
+                # tagger calls it a noun or there is no contact-label neighbor.
+                # Surnames and ordinary words still use the filters below.
+                if lang == "fi" and len(span_toks) == 1:
+                    given_name = is_finnish_given_name(surface) is True
+                if given_name:
+                    if _is_contract_role_surface(surface):
                         continue
-                    if lang == "fi":
-                        common = is_common_finnish_word(surface)
-                        if common is True:
+                    if is_common_finnish_word(surface) is True:
+                        continue
+                else:
+                    if span_toks and not any(t.pos_ == "PROPN" for t in span_toks):
+                        continue
+                    if len(span_toks) == 1 and span_toks[0].pos_ in {"NOUN", "ADJ", "VERB"}:
+                        continue
+                    if _looks_like_false_person(nlp, surface, span_toks):
+                        continue
+                    if _is_contract_role_surface(surface):
+                        continue
+                    propn_n = sum(1 for t in span_toks if t.pos_ == "PROPN")
+                    if len(span_toks) == 1 or propn_n < 2:
+                        # Single-token (or single PROPN) needs context; else drop
+                        if not _person_context_ok(text, start, end):
                             continue
+                        if lang == "fi":
+                            common = is_common_finnish_word(surface)
+                            if common is True:
+                                continue
             pos_tags = [t.pos_ for t in span_toks]
             single = len(span_toks) <= 1
             rr = RecognizerResult(
@@ -656,6 +670,7 @@ def _spacy_ner_results(
                     META_SINGLE_TOKEN: single,
                     META_SPACY_LABEL: ent.label_.upper(),
                     META_LANG: lang,
+                    META_VOIKKO_ETUNIMI: True if given_name else None,
                 },
             )
             results.append(rr)
@@ -1497,7 +1512,14 @@ def _project_results_to_block(
 # Sources that may turn a surviving GLiNER span into an auto-redaction.
 # Neural layers (spaCy, LLM, GLiNER, FinBERT) must not corroborate each other.
 _GLINER_CORROBORATORS = frozenset(
-    {"pattern", "denylist", "org_stem", "person-name", "person_name"}
+    {
+        "pattern",
+        "denylist",
+        "org_stem",
+        "person-name",
+        "person_name",
+        "person_alias",
+    }
 )
 _GLINER_AGREE_FLOOR = 0.55
 
@@ -1669,13 +1691,15 @@ def _promote_corroborated_spacy(
                     corroborated = True
                     break
 
-        # PERSON: multi-token names and contact-neighbor singles are trusted
+        # PERSON: multi-token names, contact neighbors, and Voikko given names
         if not corroborated and r.entity_type == "PERSON":
             pos = list(get_meta(r, META_POS) or [])
             tokens = [t for t in surface.split() if t.strip(".,;:'\"")]
             if len(tokens) >= 2 or sum(1 for p in pos if p == "PROPN") >= 2:
                 corroborated = True
             elif _person_context_ok(text, r.start, r.end):
+                corroborated = True
+            elif _finnish_given_name_hit(r, surface):
                 corroborated = True
 
         if corroborated:
@@ -1686,6 +1710,46 @@ def _promote_corroborated_spacy(
             r.score = min(float(r.score), proposal_score)
             out.append(r)
     return out
+
+
+def _alias_surface_copy(entity_map: EntityMap) -> dict[str, list[str]]:
+    return {
+        placeholder: list(clears)
+        for placeholder, clears in entity_map.extra_clears.items()
+    }
+
+
+def _bind_document_aliases(
+    text: str,
+    auto_results: list[RecognizerResult],
+    entity_map: EntityMap,
+    langs: list[str] | tuple[str, ...] | None,
+) -> None:
+    """Point inflected company and person surfaces at one placeholder each."""
+    from anonymizer.anonymize.person_aliases import person_alias_bindings
+
+    for binding in find_org_alias_bindings(text, auto_results):
+        if binding.primary and binding.alias:
+            entity_map.bind_equivalent("ORG", binding.primary, [binding.alias])
+    for binding in person_alias_bindings(text, auto_results, langs=langs):
+        if binding.primary:
+            entity_map.bind_equivalent("PERSON", binding.primary, binding.aliases)
+
+
+def _finnish_given_name_hit(result: RecognizerResult, surface: str) -> bool:
+    """True when Voikko reads this single token as a Finnish given name."""
+    from anonymizer.anonymize.ner_meta import META_VOIKKO_ETUNIMI, get_meta, get_source
+    from anonymizer.anonymize.voikko_fi import is_finnish_given_name
+
+    if get_meta(result, META_VOIKKO_ETUNIMI) is True:
+        return True
+    source = get_source(result)
+    if not source.endswith(":fi"):
+        return False
+    tokens = [tok for tok in surface.split() if tok.strip(".,;:'\"")]
+    if len(tokens) != 1:
+        return False
+    return is_finnish_given_name(surface) is True
 
 
 def _split_auto_and_proposals(
@@ -1909,13 +1973,26 @@ def apply_known_surfaces(
     style = normalize_redact_style(style)
     if not text or not entity_map.reverse:
         return text
-    # Longest cleartext first so multi-word names beat substrings
+    # Longest cleartext first so multi-word names beat substrings.
+    # Alias surfaces (inflected forms) share the canonical placeholder.
+    combined: list[tuple[str, str]] = [
+        (placeholder, original)
+        for placeholder, original in entity_map.reverse.items()
+        if original
+    ]
+    for placeholder, clears in entity_map.extra_clears.items():
+        if placeholder not in entity_map.reverse:
+            continue
+        for clear in clears:
+            if clear:
+                combined.append((placeholder, clear))
+    combined.sort(key=lambda kv: (-len(kv[1]), kv[0]))
     items = sorted(
-        entity_map.reverse.items(),
+        ((placeholder, original) for placeholder, original in entity_map.reverse.items()),
         key=lambda kv: (-len(kv[1]), kv[0]),
     )
     out = text
-    for placeholder, original in items:
+    for placeholder, original in combined:
         if not original:
             continue
         replacement = "" if style == "remove" else placeholder
@@ -2177,22 +2254,32 @@ class DocumentAnonymizer:
 
         merged = _allowlist_filter(text, merged, self.config.allowlist)
 
-        # spaCy soft types: proposal unless corroborated (config)
+        # spaCy soft types: proposal unless corroborated (config).
+        # Person aliases run after that, so only confirmed names seed a cluster.
+        # GLiNER policy runs last so a person-alias span can corroborate it.
         auto_mode = getattr(self.config, "spacy_auto_redact", "corroborated") or "corroborated"
         prop_score = float(getattr(self.config, "spacy_proposal_score", 0.55) or 0.55)
         gliner_mode = (
             getattr(self.config, "gliner_auto_redact", "corroborate") or "corroborate"
         )
-        merged = _apply_gliner_policy(
-            text,
-            merged,
-            auto_mode=gliner_mode,
-            proposal_score=prop_score,
-        )
         merged = _promote_corroborated_spacy(
             text,
             merged,
             auto_mode=auto_mode,
+            proposal_score=prop_score,
+        )
+        if "PERSON" in entities:
+            from anonymizer.anonymize.person_aliases import propagate_person_aliases
+
+            _p("Linking person name forms…")
+            merged = propagate_person_aliases(
+                text, merged, langs=list(decision.nlp_passes)
+            )
+            merged = _allowlist_filter(text, merged, self.config.allowlist)
+        merged = _apply_gliner_policy(
+            text,
+            merged,
+            auto_mode=gliner_mode,
             proposal_score=prop_score,
         )
         return merged, decision
@@ -2214,10 +2301,7 @@ class DocumentAnonymizer:
         emap = EntityMap(
             registry=getattr(self.config, "entity_registry", None)
         )
-        # hereinafter aliases → same [ORG_n] as the full party name when known
-        for binding in find_org_alias_bindings(text, auto_results):
-            if binding.primary and binding.alias:
-                emap.bind_equivalent("ORG", binding.primary, [binding.alias])
+        _bind_document_aliases(text, auto_results, emap, decision.nlp_passes)
         anonymized, entity_map, hits = apply_stable_placeholders(
             text, auto_results, entity_map=emap, style=self.config.redact_style
         )
@@ -2256,6 +2340,7 @@ class DocumentAnonymizer:
             redact_style=self.config.redact_style,
             proposals=proposals,
             hit_meta=hit_meta,
+            alias_surfaces=_alias_surface_copy(entity_map),
         )
 
     def anonymize_blocks(
@@ -2324,9 +2409,7 @@ class DocumentAnonymizer:
         entity_map = EntityMap(
             registry=getattr(self.config, "entity_registry", None)
         )
-        for binding in find_org_alias_bindings(joined, auto_results):
-            if binding.primary and binding.alias:
-                entity_map.bind_equivalent("ORG", binding.primary, [binding.alias])
+        _bind_document_aliases(joined, auto_results, entity_map, decision.nlp_passes)
         all_hits: list[EntityHit] = []
         out_blocks: list[str] = []
         type_counts: dict[str, int] = {}
@@ -2381,5 +2464,6 @@ class DocumentAnonymizer:
             redact_style=style,
             proposals=proposals,
             hit_meta=hit_meta,
+            alias_surfaces=_alias_surface_copy(entity_map),
         )
         return out_blocks, summary
