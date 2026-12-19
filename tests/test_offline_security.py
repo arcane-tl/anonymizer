@@ -74,6 +74,8 @@ def test_llm_module_not_invoked_when_disabled(monkeypatch):
 def test_is_loopback_url() -> None:
     assert is_loopback_url("http://127.0.0.1:11434")
     assert is_loopback_url("http://localhost:11434")
+    assert is_loopback_url("http://[::1]:11434")
+    assert not is_loopback_url("http://0.0.0.0:11434")
     assert not is_loopback_url("http://evil.example:11434")
     assert not is_loopback_url("https://api.x.ai/v1")
 
@@ -135,6 +137,27 @@ def test_offline_blocks_remote_ollama(tmp_path: Path) -> None:
     )
     assert result.exit_code == 2
     assert "offline" in result.output.lower() or "non-local" in result.output.lower()
+
+    wildcard = tmp_path / "wildcard.yaml"
+    wildcard.write_text(
+        "use_llm: true\nllm_provider: ollama\nollama_url: http://0.0.0.0:11434\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        app,
+        [
+            str(fixture),
+            "--llm",
+            "--config",
+            str(wildcard),
+            "--offline",
+            "-q",
+            "-o",
+            str(tmp_path / "o3.md"),
+        ],
+    )
+    assert result.exit_code == 2
+    assert "0.0.0.0" in result.output
 
 
 def test_empty_allowlist_preserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

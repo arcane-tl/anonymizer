@@ -17,6 +17,8 @@ import json
 import logging
 import os
 import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
@@ -448,7 +450,7 @@ def is_loopback_url(url: str) -> bool:
         host = (urlparse(url).hostname or "").lower()
     except Exception:
         return False
-    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    return host in {"localhost", "127.0.0.1", "::1"}
 
 
 def _ollama_payload(
@@ -522,17 +524,51 @@ def _http_error_text(exc: Any) -> str:
     return f"{text}\n{reason}".strip()
 
 
-def _post_ollama(base_url: str, payload: dict[str, Any]) -> str:
-    import urllib.request
+# A generate response is a short JSON document. Anything larger is refused
+# before it is decoded, so a hostile local server cannot pin the process.
+MAX_OLLAMA_RESPONSE_BYTES = 2 * 1024 * 1024
 
+
+class _NoOffHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block a 3xx whose Location is not this machine.
+
+    ``urlopen`` follows redirects by default. A loopback Ollama that answers
+    302 to another host would otherwise receive the document body again.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        if not is_loopback_url(newurl):
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _ollama_opener() -> urllib.request.OpenerDirector:
+    """Opener that ignores HTTP_PROXY and refuses off-host redirects.
+
+    An empty ProxyHandler replaces the env-reading default. Loopback Ollama
+    must not send the document to whatever proxy the shell inherited.
+    """
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoOffHostRedirectHandler(),
+    )
+
+
+def _post_ollama(base_url: str, payload: dict[str, Any]) -> str:
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}/api/generate",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
+    opener = _ollama_opener()
+    with opener.open(req, timeout=120) as resp:
+        raw = resp.read(MAX_OLLAMA_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_OLLAMA_RESPONSE_BYTES:
+        raise urllib.error.URLError(
+            f"Ollama response exceeds {MAX_OLLAMA_RESPONSE_BYTES} bytes"
+        )
+    body = json.loads(raw.decode("utf-8"))
     return str(body.get("response") or "[]")
 
 

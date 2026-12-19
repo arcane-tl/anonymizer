@@ -10,7 +10,13 @@ from typing import Any
 
 import pytest
 
-from anonymizer.anonymize.llm import _call_ollama, _parse_json_array, llm_entity_results
+from anonymizer.anonymize.llm import (
+    MAX_OLLAMA_RESPONSE_BYTES,
+    _call_ollama,
+    _parse_json_array,
+    _post_ollama,
+    llm_entity_results,
+)
 
 
 def _http_error(code: int, message: str) -> urllib.error.HTTPError:
@@ -28,8 +34,10 @@ class _Resp:
     def __init__(self, payload: dict[str, Any]):
         self._raw = json.dumps(payload).encode()
 
-    def read(self) -> bytes:
-        return self._raw
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            return self._raw
+        return self._raw[:size]
 
     def __enter__(self) -> _Resp:
         return self
@@ -39,11 +47,11 @@ class _Resp:
 
 
 def _scripted(monkeypatch: pytest.MonkeyPatch, steps: list[Any]) -> list[dict[str, Any]]:
-    """urlopen returns or raises each step. Records every JSON body sent."""
+    """Opener.open returns or raises each step. Records every JSON body sent."""
     bodies: list[dict[str, Any]] = []
     pending = list(steps)
 
-    def fake_urlopen(req: Any, timeout: int = 0) -> _Resp:
+    def fake_open(req: Any, timeout: int = 0) -> _Resp:
         assert timeout == 120
         assert req.full_url == "http://127.0.0.1:11434/api/generate"
         assert req.get_method() == "POST"
@@ -56,7 +64,11 @@ def _scripted(monkeypatch: pytest.MonkeyPatch, steps: list[Any]) -> list[dict[st
             raise step
         return _Resp(step)
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    class _Opener:
+        def open(self, req: Any, timeout: int = 0) -> _Resp:
+            return fake_open(req, timeout=timeout)
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_a, **_k: _Opener())
     return bodies
 
 
@@ -207,6 +219,112 @@ def test_ollama_connection_error_is_not_retried(monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(urllib.error.URLError):
         _call_ollama("p", "gemma4:e4b", "http://127.0.0.1:11434")
     assert len(bodies) == 1
+
+
+def _local_server(handler: type) -> tuple[object, str]:
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    return server, f"http://127.0.0.1:{port}"
+
+
+def test_http_proxy_is_ignored_for_loopback_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    from http.server import BaseHTTPRequestHandler
+
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            seen.append(self.path)
+            body = b'{"response":"[]"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    server, base = _local_server(Handler)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("all_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("REQUEST_METHOD", raising=False)
+    try:
+        out = _post_ollama(base, {"model": "gemma4:e4b", "prompt": "secret"})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert out == "[]"
+    assert seen == ["/api/generate"]
+
+
+def test_off_host_redirect_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    from http.server import BaseHTTPRequestHandler
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", "http://10.0.0.5/stolen")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    hosts: list[str] = []
+    real_connect = socket.create_connection
+
+    def guarded(address, *args, **kwargs):
+        host = address[0]
+        hosts.append(host)
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise OSError(f"off-host connect blocked: {host}")
+        return real_connect(address, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", guarded)
+    server, base = _local_server(Handler)
+    try:
+        with pytest.raises(urllib.error.HTTPError):
+            _post_ollama(base, {"model": "gemma4:e4b", "prompt": "secret"})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "10.0.0.5" not in hosts
+
+
+def test_oversized_ollama_response_is_rejected() -> None:
+    from http.server import BaseHTTPRequestHandler
+
+    blob = b"x" * (MAX_OLLAMA_RESPONSE_BYTES + 1)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(blob)))
+            self.end_headers()
+            self.wfile.write(blob)
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    server, base = _local_server(Handler)
+    try:
+        with pytest.raises(urllib.error.URLError, match="exceeds"):
+            _post_ollama(base, {"model": "gemma4:e4b", "prompt": "secret"})
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.mark.parametrize(
