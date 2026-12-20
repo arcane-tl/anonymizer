@@ -190,7 +190,7 @@ What the build puts under `dist\windows-stage\`:
 
 Post-install: switch model size or add Swedish — see `docs/models.md`.
 
-Install target (Setup): `%LOCALAPPDATA%\Anonymizer` (per-user, no admin). Optional task adds `bin\` to the user PATH. An upgrade deletes `runtime`, `app`, `bin`, and `VERSION` in that folder before copying the new files, so modules and models from the previous version do not remain. Settings, lists, and map files under the user profile are left alone. If Anonymizer is open, Setup closes it before replacing those files.
+Install target (Setup): `%LOCALAPPDATA%\Anonymizer` (per-user, no admin). Optional task adds `bin\` to the user PATH. An upgrade deletes `runtime`, `app`, `bin`, and `VERSION` in that folder before copying the new files, so modules and models from the previous version do not remain. That delete runs only when the folder already contains both `Anonymizer.exe` and `VERSION` and is not a drive root or a user-profile root (`%USERPROFILE%`, Local AppData, or Roaming AppData), so a fresh install into a shared folder such as `C:\Tools` does not remove a pre-existing `bin`, `app`, or `runtime` directory. Settings, lists, and map files under the user profile are left alone. If Anonymizer or the embedded `python.exe` / `pythonw.exe` is open, Setup closes those processes before replacing the files.
 
 ### Smoke-check a local build
 
