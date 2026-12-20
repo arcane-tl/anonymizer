@@ -169,6 +169,10 @@ anonymize contract.pdf --review-window --learn-to acme-hr
 
 Nothing leaves the machine by default. Review is transparent: see every tag, un-check false positives, add misses, then write.
 
+Saving a review keeps every linked form of a finding you leave on. That covers inflections and aliases (a Finnish case ending, a first name or surname used alone, a company short form), a name split across a line, and an ALL-CAPS form of that name. Turning a finding off puts those wordings back in clear text, including a rejected name that is split across a line.
+
+Closing Review, or cancelling the save dialog, exits 130. Nothing is written for that file. There is no error dialog on macOS or Windows. macOS stays quiet. Windows shows a short note that the run was cancelled. A failed run still shows the error dialog.
+
 **GUI**
 
 1. Add file(s). Mode + **Save as** as needed.
@@ -273,7 +277,7 @@ anonymize contract.pdf --format all --out-dir ./out/
 - **Modes that match the job** — full scrub, identity-only, or plain text extract  
 - **Stable placeholders** — the same person stays `[PERSON_1]` throughout a document, including inflected Finnish forms and a first name or surname used alone once the full name appears (Voikko is used as a fallback for first names)  
 - **English + Finnish** — auto language detection, patterns + neural NER + domain false-positive filters  
-- **Human in the loop** — **Review** stays on the main panel; keep false positives in clear text  
+- **Human in the loop** — **Review** stays on the main panel. Saving keeps linked aliases and inflections, a name split across a line, and an ALL-CAPS form. Un-check a finding to keep those wordings in clear text. Cancelling Review or the save dialog exits 130, with no error dialog on macOS or Windows  
 - **Templates you own** — org / service / doc-type allow/deny packs; teach after review  
 - **More options** when you need them — output style, fail-on-native-miss, letterhead wipe  
 - **No hard-coded company catalogs** — patterns, models, and *your* lists only  

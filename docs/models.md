@@ -139,7 +139,7 @@ A single token is kept when one of its analyses is a given name (`etunimi`), eve
 
 English and Swedish documents do not ask Voikko for lemmas. They use the spaCy lemma and a possessive strip (`Jane's` with `Jane Smith` in the same document).
 
-Review keep-clear writes the canonical surface from the placeholder map back over every copy of that tag, including spots that were inflected in the source. Company short forms do the same. With review off, the placeholder replaces each inflected form and does not leave the case ending behind.
+With review off, the placeholder replaces each inflected form and each company short form, and does not leave the case ending behind. Saving a review does the same for a finding you leave on: every linked inflection, alias, newline-wrapped name, and ALL-CAPS form is redacted with that placeholder. Turning the finding off leaves those original wordings in clear text.
 
 ## Optional local LLM (Ollama)
 
@@ -196,12 +196,12 @@ FinBERT does **not** run the spaCy POS filters. A single-token common Finnish wo
 
 ### Comparison corpus
 
-These files are the 1.5.1 vs 1.5.2 comparison set. Do not treat them as extra recognizer rules.
+These nine files are the 1.5.2 and 1.5.3 comparison set. Do not treat them as extra recognizer rules. A `--no-review` run reports 183 unique placeholders and 570 mentions, the same counts as 1.5.2.
 
 | Path | Role |
 |------|------|
-| `samples/fi/sopimus_esimerkki.md`, `hankintasopimus_testi.docx`, `hankintamuistio.pdf` | Finnish samples |
-| `samples/en/supplier_memo.md`, `service_agreement_sample.docx`, and the public PDFs in that folder | English samples |
+| `samples/fi/sopimus_esimerkki.md`, `hankintasopimus_testi.docx`, `hankintamuistio.pdf`, `samples/fi/palvelusopimus_suomenkieliset_nimet_testi.docx` | Finnish samples (4) |
+| `samples/en/supplier_memo.md`, `service_agreement_sample.docx`, `loc_purchase_agreement.pdf`, `maine_publishing_agreement.pdf`, `nd_contract_manual.pdf` | English samples (5) |
 | `samples/README.md` | Sources and the manual commands. `samples/out/` is gitignored |
 | `tests/fixtures/contract_en.txt`, `contract_fi.txt` | Synthetic contracts |
 | `tests/contract_expected_pii.py` | Strings that must disappear (`test_contract_templates.py`) |

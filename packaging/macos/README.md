@@ -133,7 +133,7 @@ xcrun notarytool store-credentials anonymizer-notary \
   --issuer XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
 
 # Build → sign → notarize → staple → dist/Anonymizer-VERSION.zip
-./packaging/macos/release-app.sh --version 1.5.2
+./packaging/macos/release-app.sh --version 1.5.3
 # or omit --version to use pyproject.toml via scripts/version.sh
 ```
 

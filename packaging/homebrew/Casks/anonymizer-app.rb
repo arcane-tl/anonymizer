@@ -11,7 +11,7 @@
 
 cask "anonymizer-app" do
   # update-for-release.sh rewrites version/sha256 at publish time.
-  version "1.5.2"
+  version "1.5.3"
   sha256 "f40ebbafeeae1d9893f281c75a9913af2d8849b457b46ea527c29a4205e75d6d"
 
   url "https://github.com/arcane-tl/anonymizer/releases/download/v#{version}/Anonymizer-#{version}.zip"
