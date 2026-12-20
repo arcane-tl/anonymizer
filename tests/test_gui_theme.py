@@ -9,6 +9,7 @@ from anonymizer.gui.app import (
     FORMAT_LABELS,
     MODE_LABELS,
     STYLE_LABELS,
+    _FILETYPES,
     _files_list_column_count,
     _files_list_height_px,
     _files_list_row_count,
@@ -87,6 +88,27 @@ def test_toggle_format_order():
     assert order == ["pdf"]
     order = toggle_format_order(order, "source", True)
     assert order == ["pdf", "source"]
+
+
+def test_open_dialog_defaults_to_all_files(tmp_path: Path):
+    assert _FILETYPES[0] == ("All files", "*.*")
+    labels = [label for label, _pattern in _FILETYPES]
+    assert labels[1:] == ["PDF", "Word documents", "Text", "Markdown"]
+    pdf = tmp_path / "a.pdf"
+    docx = tmp_path / "b.docx"
+    text = tmp_path / "c.txt"
+    markdown = tmp_path / "d.md"
+    pages = tmp_path / "e.pages"
+    for path in (pdf, docx, text, markdown, pages):
+        path.write_bytes(b"x")
+    assert _filter_paths(
+        [str(pdf), str(docx), str(text), str(markdown), str(pages)]
+    ) == [
+        pdf.resolve(),
+        docx.resolve(),
+        text.resolve(),
+        markdown.resolve(),
+    ]
 
 
 def test_unsupported_paths_notice_for_pages(tmp_path: Path):

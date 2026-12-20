@@ -125,12 +125,14 @@ def format_kinds_from_flags(
 SUPPORTED = SUPPORTED_EXTENSIONS
 
 # Windows Tk is picky: one pattern per entry (not "a.pdf b.docx" in one string).
+# All files is first so the Windows dialog opens unfiltered. Extensions are
+# still checked after the picker returns.
 _FILETYPES = [
+    ("All files", "*.*"),
     ("PDF", "*.pdf"),
     ("Word documents", "*.docx"),
     ("Text", "*.txt"),
     ("Markdown", "*.md"),
-    ("All files", "*.*"),
 ]
 
 # ── Dark theme ────────────────────────────────────────────────────
