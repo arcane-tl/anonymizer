@@ -617,6 +617,88 @@ def test_add_redaction_keeps_selected_alias_casing():
     assert "[PERSON_1]" in anon[0]
 
 
+def test_enabled_newline_wrap_beats_rejected_shorter_token():
+    """``Sami\\nLindholm`` stays one redaction when ``Lindholm`` is turned off."""
+    text = "Hei\nSami\nLindholm\nja Lindholm."
+    session = _session(
+        [text],
+        {"[PERSON_1]": "Sami Lindholm", "[PERSON_2]": "Lindholm"},
+        {},
+    )
+    session.set_enabled("[PERSON_2]", False)
+    anon, _active = session.apply()
+    assert anon[0] == "Hei\n[PERSON_1]\nja Lindholm."
+
+
+def test_rejected_newline_wrap_stays_unredacted():
+    """A turned-off name split across a line comes back whole."""
+    text = "Hei\nSami\nLindholm\nja Maija Korhonen."
+    session = _session(
+        [text],
+        {"[PERSON_1]": "Sami Lindholm", "[PERSON_2]": "Maija Korhonen"},
+        {},
+    )
+    session.set_enabled("[PERSON_1]", False)
+    anon, _active = session.apply()
+    assert anon[0] == "Hei\nSami\nLindholm\nja [PERSON_2]."
+
+
+def test_rejected_wrapped_all_caps_stays_while_shared_surname_is_redacted():
+    """``MAIJA\\nVIRTANEN`` is not clipped by an enabled ``SAMI VIRTANEN``."""
+    text = "SAMI VIRTANEN\nMAIJA\nVIRTANEN"
+    session = _session(
+        [text],
+        {"[PERSON_1]": "SAMI VIRTANEN", "[PERSON_2]": "MAIJA VIRTANEN"},
+        {},
+    )
+    session.set_enabled("[PERSON_2]", False)
+    anon, _active = session.apply()
+    assert anon[0] == "[PERSON_1]\nMAIJA\nVIRTANEN"
+    assert "[PERSON_2]" not in anon[0]
+
+
+def test_preexisting_shield_text_survives_rejected_surface():
+    """A literal sentinel already in the document is not a shield slot."""
+    literal = "\uE000\uE0010\uE002"
+    text = f"{literal} SAMI VIRTANEN tapasi MAIJA VIRTANEN."
+    session = _session(
+        [text],
+        {"[PERSON_1]": "SAMI VIRTANEN", "[PERSON_2]": "MAIJA VIRTANEN"},
+        {},
+    )
+    session.set_enabled("[PERSON_2]", False)
+    anon, _active = session.apply()
+    assert anon[0] == f"{literal} [PERSON_1] tapasi MAIJA VIRTANEN."
+    assert anon[0].count(literal) == 1
+
+
+def test_unbounded_digit_surface_does_not_eat_shielded_rejection():
+    """Bare ``0`` / ``1`` surfaces must not rewrite a shield or a rejected name."""
+    text = "0 1 SAMI VIRTANEN tapasi MAIJA VIRTANEN ja LIISA VIRTANEN."
+    session = _session(
+        [text],
+        {
+            "[PERSON_1]": "SAMI VIRTANEN",
+            "[PERSON_2]": "MAIJA VIRTANEN",
+            "[PERSON_3]": "LIISA VIRTANEN",
+            "[NUM_1]": "0",
+            "[NUM_2]": "1",
+        },
+        {},
+    )
+    session.set_enabled("[PERSON_2]", False)
+    session.set_enabled("[PERSON_3]", False)
+    anon, _active = session.apply()
+    assert "tapasi MAIJA VIRTANEN ja LIISA VIRTANEN." in anon[0]
+    assert anon[0].count("MAIJA VIRTANEN") == 1
+    assert anon[0].count("LIISA VIRTANEN") == 1
+    assert anon[0].count("VIRTANEN") == 2
+    assert "SAMI VIRTANEN" not in anon[0]
+    assert "\uE000" not in anon[0]
+    assert "\uE002" not in anon[0]
+    assert "0" not in anon[0]
+
+
 def test_add_redaction_keeps_previous_canonical_casing():
     """Replacing the canonical string must not drop the previous exact casing."""
     blocks = ["Nimi Samille ja myös samille."]

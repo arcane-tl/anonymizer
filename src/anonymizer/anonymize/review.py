@@ -264,9 +264,14 @@ def resolve_surface_in_blocks(blocks: list[str], text: str) -> str | None:
     return None
 
 
-# Private-use sentinels. A rejected surface can share an ALL-CAPS token
-# with a finding that is still on; the surname pass would otherwise clip it.
-_SHIELD_RE = re.compile(r"\uE000\uE001(\d+)\uE002")
+# Private-use shields. A rejected surface can share a token with a finding
+# that is still on; the later sweep would otherwise clip it. The marker
+# moves when the document already contains this shape, and the index is
+# private-use text so a bare digit or capital token cannot rewrite it.
+_SHIELD_OPEN = "\uE000"
+_SHIELD_CLOSE = "\uE002"
+_SHIELD_INDEX_BASE = 0xE010
+_SHIELD_INDEX_RADIX = 16
 
 
 def _span_overlaps(
@@ -275,61 +280,164 @@ def _span_overlaps(
     return any(start < right and left < end for left, right, _ph in spans)
 
 
+def _flexible_spans(text: str, surfaces: Iterable[str]) -> list[tuple[int, int]]:
+    """Spans a multi-token surface covers when the gap is flexible.
+
+    Same gap as ``apply_known_surfaces``: spaces, NBSP, or one or two
+    newlines between tokens (``Sami\\nLindholm``, ``MAIJA\\nVIRTANEN``).
+    """
+    from anonymizer.anonymize.engine import _flexible_token_pattern
+
+    found: list[tuple[int, int]] = []
+    seen: set[str] = set()
+    for raw in surfaces:
+        surface = (raw or "").strip()
+        if not surface or surface in seen:
+            continue
+        seen.add(surface)
+        pattern = _flexible_token_pattern(surface)
+        if pattern is None:
+            continue
+        found.extend((match.start(), match.end()) for match in pattern.finditer(text))
+    return found
+
+
+def _keep_shield_spans(
+    text_len: int,
+    spans: list[tuple[int, int]],
+    active: list[tuple[int, int, str]],
+) -> list[tuple[int, int]]:
+    """Longest spans that do not touch an active hit or each other."""
+    claim = sorted(spans, key=lambda item: (-(item[1] - item[0]), item[0]))
+    occupied = bytearray(text_len)
+    kept: list[tuple[int, int]] = []
+    for start, end in claim:
+        if start < 0 or end > text_len or start >= end:
+            continue
+        if _span_overlaps(start, end, active):
+            continue
+        if any(occupied[start:end]):
+            continue
+        occupied[start:end] = b"\x01" * (end - start)
+        kept.append((start, end))
+    kept.sort()
+    return kept
+
+
+def _encode_shield_index(index: int) -> str:
+    """Index as private-use digits U+E010..U+E01F. No ASCII letters or digits."""
+    if index < 0:
+        raise ValueError(index)
+    chars: list[str] = []
+    value = index
+    while True:
+        chars.append(chr(_SHIELD_INDEX_BASE + (value % _SHIELD_INDEX_RADIX)))
+        value //= _SHIELD_INDEX_RADIX
+        if value == 0:
+            break
+    chars.reverse()
+    return "".join(chars)
+
+
+def _decode_shield_index(payload: str) -> int:
+    value = 0
+    for ch in payload:
+        value = value * _SHIELD_INDEX_RADIX + (ord(ch) - _SHIELD_INDEX_BASE)
+    return value
+
+
+def _marker_collides(text: str, marker: str) -> bool:
+    """True when ``text`` already holds an ``open + marker ... close`` sentinel."""
+    prefix = _SHIELD_OPEN + marker
+    if prefix not in text or _SHIELD_CLOSE not in text:
+        return False
+    return (
+        re.search(re.escape(prefix) + r"[^\uE002]*\uE002", text) is not None
+    )
+
+
+def _choose_shield_marker(text: str) -> str:
+    """Marker whose shield shape is not already present in ``text``.
+
+    Prefer U+E001. A literal ``\\uE000\\uE001...\\uE002`` (for example
+    ``\\uE000\\uE0010\\uE002``) forces a different marker so restore leaves
+    that text alone.
+    """
+    for code in range(0xE001, 0xE010):
+        if code == 0xE002:
+            continue
+        marker = chr(code)
+        if not _marker_collides(text, marker):
+            return marker
+    # Longer than every U+E003 already in the document, so the prefix cannot match.
+    return "\uE003" * (text.count("\uE003") + 2)
+
+
+def _shield_token(marker: str, index: int) -> str:
+    return _SHIELD_OPEN + marker + _encode_shield_index(index) + _SHIELD_CLOSE
+
+
 def _shield_rejected_surfaces(
     text: str,
     mapping: dict[str, str],
     extra: dict[str, list[str]] | None,
     protect: list[str],
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[str], str]:
     """Replace rejected cleartext with sentinels that the sweep will not eat.
 
-    Spans that already belong to an active surface are left alone so a
-    longer enabled name still wins over a shorter rejected alias.
+    Enabled multi-token surfaces count as active even when a newline sits
+    between the tokens, so a shorter rejected token cannot split
+    ``Sami\\nLindholm``. Rejected multi-token surfaces are shielded across
+    that same gap. Spans that already belong to an active surface are left
+    alone so a longer enabled name still wins over a shorter rejected alias.
     """
     if not text or not protect:
-        return text, []
-    active = (
-        _plan_redaction_spans(
-            text,
-            [
-                (ph, [original, *((extra or {}).get(ph) or [])])
-                for ph, original in mapping.items()
-            ],
-        )
-        if mapping
-        else []
-    )
-    protected = _plan_redaction_spans(text, [("__protect__", protect)])
-    kept = [
-        (start, end)
-        for start, end, _ph in protected
-        if not _span_overlaps(start, end, active)
+        return text, [], ""
+    groups = [
+        (ph, [original, *((extra or {}).get(ph) or [])])
+        for ph, original in mapping.items()
     ]
+    active = _plan_redaction_spans(text, groups) if mapping else []
+    for placeholder, surfaces in groups:
+        for start, end in _flexible_spans(text, surfaces):
+            active.append((start, end, placeholder))
+    protected = [
+        (start, end)
+        for start, end, _ph in _plan_redaction_spans(text, [("__protect__", protect)])
+    ]
+    protected.extend(_flexible_spans(text, protect))
+    kept = _keep_shield_spans(len(text), protected, active)
     if not kept:
-        return text, []
+        return text, [], ""
+    marker = _choose_shield_marker(text)
     pieces: list[str] = []
     saved: list[str] = []
     cursor = 0
     for start, end in kept:
         pieces.append(text[cursor:start])
         saved.append(text[start:end])
-        pieces.append(f"\uE000\uE001{len(saved) - 1}\uE002")
+        pieces.append(_shield_token(marker, len(saved) - 1))
         cursor = end
     pieces.append(text[cursor:])
-    return "".join(pieces), saved
+    return "".join(pieces), saved, marker
 
 
-def _restore_shields(text: str, saved: list[str]) -> str:
-    if not saved or not text:
+def _restore_shields(text: str, saved: list[str], marker: str = "") -> str:
+    if not saved or not text or not marker:
         return text
+    pattern = re.compile(
+        re.escape(_SHIELD_OPEN + marker)
+        + r"([\uE010-\uE01F]+)"
+        + re.escape(_SHIELD_CLOSE)
+    )
 
     def repl(match: re.Match[str]) -> str:
-        idx = int(match.group(1))
+        idx = _decode_shield_index(match.group(1))
         if 0 <= idx < len(saved):
             return saved[idx]
         return match.group(0)
 
-    return _SHIELD_RE.sub(repl, text)
+    return pattern.sub(repl, text)
 
 
 def _entity_map_for_active(
@@ -615,7 +723,7 @@ class ReviewSession:
 
         Returns ``(anonymized_blocks, active_mapping)``. Disabled findings
         stay in clear text, including when an enabled name shares a token
-        with them.
+        with them or either name is split across a line.
         """
         mapping = self.active_mapping()
         extra = self.active_alias_surfaces()
@@ -626,13 +734,13 @@ class ReviewSession:
             protect.extend(linked_surfaces(finding.original, finding.aliases))
         blocks: list[str] = []
         for block in self.original_blocks:
-            shielded, saved = _shield_rejected_surfaces(
+            shielded, saved, marker = _shield_rejected_surfaces(
                 block, mapping, extra, protect
             )
             redacted = apply_mapping_to_text(
                 shielded, mapping, style=style, extra=extra
             )
-            blocks.append(_restore_shields(redacted, saved))
+            blocks.append(_restore_shields(redacted, saved, marker))
         return blocks, dict(mapping)
 
 
