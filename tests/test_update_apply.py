@@ -248,6 +248,11 @@ def _assert_visible_setup_cmd(cmd: list[str], app_dir: Path) -> None:
     assert "/VERYSILENT" not in cmd
     assert "/SUPPRESSMSGBOXES" not in cmd
     assert "/SILENT" not in cmd
+    # Leave Setup's close behaviour alone. /NOCLOSEAPPLICATIONS would skip
+    # closing a running Anonymizer.exe; /NOFORCECLOSEAPPLICATIONS would
+    # drop the force shutdown the .iss asks for.
+    assert "/NOCLOSEAPPLICATIONS" not in cmd
+    assert "/NOFORCECLOSEAPPLICATIONS" not in cmd
 
 
 @pytest.mark.parametrize(

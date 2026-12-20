@@ -40,7 +40,12 @@ WizardStyle=modern
 SetupIconFile={#MySetupIcon}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+; A running Anonymizer.exe keeps files under {app} open. force asks Restart
+; Manager to end that process when a normal close does not, so the copy can
+; finish. A silent setup closes it with no prompt. A visible wizard, including
+; the one the in-app updater starts, still shows Preparing to Install.
+; RestartApplications stays off: the finish page starts one copy.
+CloseApplications=force
 RestartApplications=no
 SetupLogging=yes
 
@@ -50,6 +55,16 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 Name: "addpath"; Description: "Add &CLI (anonymize) to your user PATH"; GroupDescription: "Command line:"; Flags: checkedonce
+
+; Drop the previous payload before copying. An upgrade otherwise leaves
+; modules, bytecode, and models that this version no longer ships.
+; {app}\VERSION is a file; filesandordirs removes a file or a directory.
+; Settings and lists live outside {app} and are not listed here.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\VERSION"
 
 [Files]
 ; Full stage: GUI, runtime venv, bin launchers, VERSION

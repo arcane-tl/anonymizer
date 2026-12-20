@@ -355,6 +355,7 @@ Double-click Setup → Next → Finish
 ```
 
 - Install location: `%LOCALAPPDATA%\Anonymizer` (per-user, no admin)
+- An upgrade replaces the app files there and leaves your settings and lists in place. If Anonymizer is open, Setup closes it first.
 - No separate system Python required for the Setup build
 - Unsigned builds may show SmartScreen → *More info* → *Run anyway*
 

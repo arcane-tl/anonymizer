@@ -325,7 +325,7 @@ def apply_windows_update(
         # or any other failure never reaches that checkbox. Clearing the
         # checkbox means the user does not want the app opened; this
         # process may already have been closed so Setup can replace files
-        # (CloseApplications=yes, RestartApplications=no), so there is no
+        # (CloseApplications=force, RestartApplications=no), so there is no
         # reliable way to start it from here in that case.
         proc = subprocess.run(
             [
