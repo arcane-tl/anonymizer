@@ -244,7 +244,7 @@ anonymize notes.pdf --format md --out-dir ./for-llm/
 anonymize notes.pdf --format md --llm --llm-provider ollama
 ```
 
-An optional ONNX GLiNER pass (`--gliner`) can add English and Finnish person, organization, and address spans. It stays off unless you pass the flag. `use_gliner: true` in a config file does not turn it on by itself. Install it with `pip install 'anonymizer[gliner]'`. A missing package or model is skipped, and `--offline` does not download weights. FinBERT is the same kind of opt-in: pass `--fi-ner finbert`.
+An optional ONNX GLiNER pass (`--gliner`) can add English and Finnish person, organization, and address spans. It stays off unless you pass the flag. `use_gliner: true` in a config file does not turn it on by itself. Install it with `pip install 'anonymizer[gliner]'`. A missing package or model is skipped, and `--offline` does not download weights. FinBERT is the same kind of opt-in: pass `--fi-ner finbert`. `anonymize ner-bench` compares spaCy and FinBERT Finnish NER side by side on the sample files. See [docs/models.md](docs/models.md).
 
 ### 9. Mixed outputs in one pass
 
@@ -271,7 +271,7 @@ anonymize contract.pdf --format all --out-dir ./out/
 - **Real office formats** — PDF (including OCR for scans), Word (`.docx`), and text/Markdown  
 - **Flexible outputs** — **Save as** any combo: Markdown, Source filetype (black-box PDF / redacted DOCX; plain text → MD), PDF text (`--format md,source,pdf`)  
 - **Modes that match the job** — full scrub, identity-only, or plain text extract  
-- **Stable placeholders** — the same person stays `[PERSON_1]` throughout a document  
+- **Stable placeholders** — the same person stays `[PERSON_1]` throughout a document, including inflected Finnish forms and a first name or surname used alone once the full name appears (Voikko is used as a fallback for first names)  
 - **English + Finnish** — auto language detection, patterns + neural NER + domain false-positive filters  
 - **Human in the loop** — **Review** stays on the main panel; keep false positives in clear text  
 - **Templates you own** — org / service / doc-type allow/deny packs; teach after review  
