@@ -35,6 +35,9 @@ from anonymizer.anonymize.config import (
 from anonymizer.anonymize.engine import DocumentAnonymizer
 from anonymizer.anonymize.review import (
     ReviewSession,
+    USER_CANCEL_EXIT,
+    batch_exit_code,
+    format_done_line,
     interactive_review,
     parse_reject_list,
     recount_entities,
@@ -626,6 +629,8 @@ def _run_pipeline(
     anonymizer = DocumentAnonymizer(cfg)
     multi = len(inputs) > 1
     ok_count = 0
+    fail_count = 0
+    cancel_count = 0
 
     for i, input_path in enumerate(inputs, start=1):
         progress.start_document(input_path, index=i, total=len(inputs))
@@ -659,6 +664,7 @@ def _run_pipeline(
                 "[dim]Tip:[/dim] try [bold]anonymize doctor[/bold] "
                 "or [bold]--force-ocr[/bold] for scanned PDFs."
             )
+            fail_count += 1
             if multi:
                 continue
             raise typer.Exit(1) from exc
@@ -700,6 +706,7 @@ def _run_pipeline(
                 "[dim]Tip:[/dim] run [bold]anonymize doctor[/bold] "
                 "to check spaCy models."
             )
+            fail_count += 1
             if multi:
                 continue
             raise typer.Exit(1) from exc
@@ -796,7 +803,24 @@ def _run_pipeline(
                     show_sources=bool(cfg.debug),
                 )
             except SystemExit as exc:
-                code = exc.code if isinstance(exc.code, int) else 130
+                # Cancel is exit 130. A text SystemExit is a real error
+                # (no display, review window crash) and must stay a failure.
+                if exc.code == USER_CANCEL_EXIT:
+                    cancel_count += 1
+                    continue
+                text = exc.code.strip() if isinstance(exc.code, str) else ""
+                if text:
+                    console.print(f"[red]{text}[/red]")
+                else:
+                    console.print(f"[red]Anonymize failed[/red] {input_path}")
+                fail_count += 1
+                if multi:
+                    continue
+                code = (
+                    exc.code
+                    if isinstance(exc.code, int) and exc.code not in (0, None)
+                    else 1
+                )
                 raise typer.Exit(code) from exc
             # FP instrumentation: log keep-clear decisions (no document body)
             try:
@@ -1030,6 +1054,7 @@ def _run_pipeline(
                 console.print(
                     f"[red]Native write failed[/red] {input_path}: {exc}"
                 )
+                fail_count += 1
                 if multi:
                     continue
                 raise typer.Exit(1) from exc
@@ -1119,6 +1144,7 @@ def _run_pipeline(
                         f"({stats.match_rate:.0%} < {min_rate:.0%} required)."
                     )
                 if gate_fail:
+                    fail_count += 1
                     if multi:
                         continue
                     raise typer.Exit(1)
@@ -1209,7 +1235,24 @@ def _run_pipeline(
         )
         ok_count += 1
 
-    progress.done_batch(ok_count, len(inputs))
+    if multi and (cancel_count or fail_count):
+        console.print(
+            format_done_line(
+                ok=ok_count,
+                cancelled=cancel_count,
+                failed=fail_count,
+                mode=cfg.mode,
+            ),
+            markup=False,
+            highlight=False,
+        )
+    else:
+        progress.done_batch(ok_count, len(inputs))
+    code = batch_exit_code(
+        ok=ok_count, cancelled=cancel_count, failed=fail_count
+    )
+    if code:
+        raise typer.Exit(code)
 
 
 def _print_entities() -> None:

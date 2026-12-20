@@ -17,6 +17,42 @@ from anonymizer.anonymize.mapping import (
     placeholder_label,
 )
 
+# Same status a process gets from SIGINT. Wrappers and GUIs must treat this
+# as "the user cancelled", not as a failed anonymize.
+USER_CANCEL_EXIT = 130
+
+
+def batch_exit_code(*, ok: int, cancelled: int, failed: int) -> int:
+    """Exit status for one run or a batch of files.
+
+    A real failure is 1. A run where every file was cancelled (nothing
+    written) is :data:`USER_CANCEL_EXIT`. Mixed success and cancel, with
+    no failures, is 0 so callers can use the files that were written.
+    """
+    if failed > 0:
+        return 1
+    if cancelled > 0 and ok <= 0:
+        return USER_CANCEL_EXIT
+    return 0
+
+
+def format_done_line(
+    *, ok: int, cancelled: int, failed: int, mode: str = ""
+) -> str:
+    """``done:`` line when a run was cancelled or had failures.
+
+    All-success keeps the historical ``done: N file(s) ok`` wording at the
+    call site. Zero counts are left off so a pure cancel does not say
+    "0 failed".
+    """
+    parts = [f"{ok} ok"]
+    if cancelled > 0:
+        parts.append(f"{cancelled} cancelled")
+    if failed > 0:
+        parts.append(f"{failed} failed")
+    suffix = f" (mode={mode})" if mode else ""
+    return "done: " + ", ".join(parts) + suffix
+
 # [ORG_1], ORG_1, org_1, [PLATE_FI_2], VIN_1, FI_HETU_1, etc.
 _PLACEHOLDER_RE = re.compile(
     r"^\[?"
@@ -576,12 +612,12 @@ def _checkbox_review(
         ).ask()
     except KeyboardInterrupt:
         console.print("\n[yellow]Review cancelled.[/yellow]")
-        raise SystemExit(130) from None
+        raise SystemExit(USER_CANCEL_EXIT) from None
 
     # None = cancelled (Esc / Ctrl+C depending on version)
     if selected is None:
         console.print("[yellow]Aborted — no file written.[/yellow]")
-        raise SystemExit(130)
+        raise SystemExit(USER_CANCEL_EXIT)
 
     selected_list = list(selected or [])
     print_keep_clear_summary(mapping, selected_list, console=console)
@@ -618,7 +654,7 @@ def _text_fallback_review(
         line = console.input("[bold]>[/bold] ")
     except (EOFError, KeyboardInterrupt):
         console.print("\n[yellow]Review cancelled.[/yellow]")
-        raise SystemExit(130) from None
+        raise SystemExit(USER_CANCEL_EXIT) from None
 
     raw = (line or "").strip()
     if not raw:
@@ -626,7 +662,7 @@ def _text_fallback_review(
         return []
     if raw.casefold() in {"q", "quit", "abort"}:
         console.print("[yellow]Aborted — no file written.[/yellow]")
-        raise SystemExit(130)
+        raise SystemExit(USER_CANCEL_EXIT)
     if raw.casefold() in {"a", "all", "accept"}:
         console.print("[dim]Keeping all redactions.[/dim]")
         return []
@@ -735,7 +771,7 @@ def interactive_review(
     """Interactive review: terminal checklist or document window.
 
     Returns a :class:`ReviewSession` after the user saves.
-    Raises ``SystemExit(130)`` if the user aborts.
+    Raises ``SystemExit(USER_CANCEL_EXIT)`` (130) if the user aborts.
 
     Parameters
     ----------
@@ -815,7 +851,7 @@ def interactive_review(
 
         if finished is None:
             console.print("[yellow]Review cancelled — no file written.[/yellow]")
-            raise SystemExit(130)
+            raise SystemExit(USER_CANCEL_EXIT)
         kept = finished.keep_clear_placeholders()
         if kept:
             print_keep_clear_summary(

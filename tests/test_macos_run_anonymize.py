@@ -264,3 +264,192 @@ def test_host_shims_do_not_replace_the_venv_cli(
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "STALE_" not in proc.stderr
     assert "Hello from Mac GUI helper" in (tmp_path / "note.md").read_text(encoding="utf-8")
+
+
+_FAKE_CLI = r"""#!/bin/sh
+path=""
+for a in "$@"; do
+  case "$a" in
+    --*) continue ;;
+    strict|standard|extract) continue ;;
+    *) path="$a" ;;
+  esac
+done
+base=$(basename "$path")
+case "$base" in
+  *fail*) exit 3 ;;
+  *cancel*) exit 130 ;;
+esac
+dir=$(dirname "$path")
+stem=$(basename "$path" .txt)
+printf 'ok\n' > "$dir/${stem}.anonymized.md"
+exit 0
+"""
+
+
+def _fake_cli_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    fake = tmp_path / "fake-anonymize"
+    fake.write_text(_FAKE_CLI, encoding="utf-8")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    return _isolated_env(tmp_path / "home", anonymizer_bin=str(fake), **extra)
+
+
+def _run_helper(tmp_path: Path, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(tmp_path),
+        stdin=subprocess.DEVNULL,
+    )
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_run_anonymize_cancel_is_not_a_failure(tmp_path: Path, review: bool):
+    """Exit 130 is a user cancel: not 'anonymize failed', and not exit 1."""
+    from anonymizer.anonymize.review import format_done_line
+
+    src = tmp_path / "cancel.txt"
+    src.write_text("hello\n", encoding="utf-8")
+    progress = tmp_path / "progress.json"
+    env = _fake_cli_env(
+        tmp_path,
+        ANONYMIZER_OPEN="0",
+        ANONYMIZER_PROGRESS_FILE=str(progress),
+    )
+    args = ["--review", "strict", str(src)] if review else ["strict", str(src)]
+    proc = _run_helper(tmp_path, args, env)
+    blob = proc.stdout + proc.stderr
+    assert proc.returncode == 130, blob
+    assert "error: anonymize failed" not in blob
+    assert "failed" not in proc.stderr
+    assert "RESULT:cancelled" in proc.stderr
+    assert "cancelled:" in proc.stderr
+    assert format_done_line(ok=0, cancelled=1, failed=0, mode="strict") in proc.stderr
+    assert "OUTPUT:" not in proc.stdout
+    assert not (tmp_path / "cancel.anonymized.md").exists()
+    status = progress.read_text(encoding="utf-8")
+    assert '"state": "done"' in status or '"state":"done"' in status
+    assert '"error"' not in status
+
+
+def test_run_anonymize_all_cancelled_files(tmp_path: Path):
+    from anonymizer.anonymize.review import format_done_line
+
+    files = []
+    for name in ("cancel-a.txt", "cancel-b.txt"):
+        path = tmp_path / name
+        path.write_text("x\n", encoding="utf-8")
+        files.append(str(path))
+    env = _fake_cli_env(tmp_path, ANONYMIZER_OPEN="0")
+    proc = _run_helper(tmp_path, ["--review", "strict", *files], env)
+    blob = proc.stdout + proc.stderr
+    assert proc.returncode == 130, blob
+    assert "error: anonymize failed" not in blob
+    assert proc.stderr.count("cancelled:") == 2
+    assert format_done_line(ok=0, cancelled=2, failed=0, mode="strict") in proc.stderr
+    assert "OUTPUT:" not in proc.stdout
+
+
+def test_run_anonymize_mix_of_ok_and_cancel(tmp_path: Path):
+    from anonymizer.anonymize.review import format_done_line
+
+    keep = tmp_path / "keep.txt"
+    drop = tmp_path / "cancel.txt"
+    keep.write_text("keep\n", encoding="utf-8")
+    drop.write_text("drop\n", encoding="utf-8")
+    env = _fake_cli_env(tmp_path, ANONYMIZER_OPEN="0")
+    proc = _run_helper(
+        tmp_path, ["--review", "strict", str(keep), str(drop)], env
+    )
+    blob = proc.stdout + proc.stderr
+    assert proc.returncode == 0, blob
+    assert "error: anonymize failed" not in blob
+    assert "RESULT:cancelled" not in blob
+    assert f"OUTPUT:{(tmp_path / 'keep.anonymized.md').resolve()}" in proc.stdout
+    assert "cancel.anonymized.md" not in proc.stdout
+    assert format_done_line(ok=1, cancelled=1, failed=0, mode="strict") in proc.stderr
+    assert (tmp_path / "keep.anonymized.md").is_file()
+    assert not (tmp_path / "cancel.anonymized.md").exists()
+
+
+def test_run_anonymize_real_failure_still_fails(tmp_path: Path):
+    from anonymizer.anonymize.review import format_done_line
+
+    src = tmp_path / "fail.txt"
+    src.write_text("x\n", encoding="utf-8")
+    progress = tmp_path / "progress.json"
+    env = _fake_cli_env(
+        tmp_path,
+        ANONYMIZER_OPEN="0",
+        ANONYMIZER_PROGRESS_FILE=str(progress),
+    )
+    proc = _run_helper(tmp_path, ["strict", str(src)], env)
+    blob = proc.stdout + proc.stderr
+    assert proc.returncode == 1, blob
+    assert "error: anonymize failed" in proc.stderr
+    assert "RESULT:cancelled" not in blob
+    assert format_done_line(ok=0, cancelled=0, failed=1, mode="strict") in proc.stderr
+    status = progress.read_text(encoding="utf-8")
+    assert '"state": "error"' in status or '"state":"error"' in status
+
+
+def test_run_anonymize_fail_and_cancel_counts_separately(tmp_path: Path):
+    from anonymizer.anonymize.review import format_done_line
+
+    fail = tmp_path / "fail.txt"
+    drop = tmp_path / "cancel.txt"
+    fail.write_text("x\n", encoding="utf-8")
+    drop.write_text("y\n", encoding="utf-8")
+    env = _fake_cli_env(tmp_path, ANONYMIZER_OPEN="0")
+    proc = _run_helper(
+        tmp_path, ["--review", "standard", str(drop), str(fail)], env
+    )
+    blob = proc.stdout + proc.stderr
+    assert proc.returncode == 1, blob
+    failed_lines = [
+        line for line in proc.stderr.splitlines() if "error: anonymize failed" in line
+    ]
+    assert len(failed_lines) == 1
+    assert "fail.txt" in failed_lines[0]
+    assert "cancel.txt" not in failed_lines[0]
+    assert "cancelled:" in proc.stderr
+    assert format_done_line(
+        ok=0, cancelled=1, failed=1, mode="standard"
+    ) in proc.stderr
+    assert "RESULT:cancelled" not in blob
+
+
+def test_run_anonymize_success_done_line_unchanged(tmp_path: Path, script_env: dict):
+    src = tmp_path / "note.txt"
+    src.write_text("Hello from Mac GUI helper.\n", encoding="utf-8")
+    env = {**script_env, "ANONYMIZER_OPEN": "0"}
+    proc = _run_helper(tmp_path, ["extract", str(src)], env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "done: 1 file(s) ok (mode=extract)" in proc.stderr
+    assert "RESULT:cancelled" not in proc.stderr
+    assert "error: anonymize failed" not in proc.stderr
+
+
+def test_applescript_cancel_does_not_show_error_dialog():
+    """Droplet must not raise the stop-sign dialog when the user cancels."""
+    script = (REPO / "packaging" / "macos" / "Anonymizer.applescript").read_text(
+        encoding="utf-8"
+    )
+    start = script.index("set exitCode to 0")
+    end = script.index("set outPaths to parseOutputLines", start)
+    block = script[start:end]
+    assert "exitCode is 130" in block
+    assert "RESULT:cancelled" in block
+    assert "error: anonymize failed" in block
+    cancel_at = block.index("exitCode is 130")
+    dialog_at = block.index("Something went wrong:")
+    assert cancel_at < dialog_at
+    between = block[cancel_at:dialog_at]
+    assert "return" in between
+    assert "with icon stop" not in between
+    assert "Created:" not in block
+    assert "Finished." not in block
+    # Real failures still use the stop-sign dialog.
+    assert "with icon stop" in block[dialog_at:]

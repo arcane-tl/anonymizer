@@ -31,6 +31,13 @@
 # --review opens the document review window (--review-window). The Mac droplet
 # runs this via do shell script (no Terminal.app).
 #
+# Exit status:
+#   0    at least one file was written (a cancel of another file is not a failure)
+#   130  the user cancelled review or save and nothing was written
+#   1    one or more files failed
+#   2    usage or setup error
+# A cancel prints RESULT:cancelled and does not say "anonymize failed".
+#
 # PATH resolution (first hit wins):
 #   1. $ANONYMIZER_BIN
 #   2. $HOME/.local/bin/anonymize
@@ -541,7 +548,8 @@ on_exit() {
   local ec=$?
   if [[ -n "${ANONYMIZER_PROGRESS_FILE:-}" ]]; then
     local st="done"
-    if [[ "$ec" -ne 0 || "${fail:-0}" -gt 0 ]]; then
+    # 130 is a user cancel. Close the progress strip; do not mark it failed.
+    if [[ ( "$ec" -ne 0 && "$ec" -ne 130 ) || "${fail:-0}" -gt 0 ]]; then
       st="error"
     fi
     write_progress "$st" "" "${file_i:-0}" "${total_files:-0}" "" "1"
@@ -552,6 +560,7 @@ trap on_exit EXIT
 
 ok=0
 fail=0
+cancelled=0
 outputs=()
 total_files=$#
 file_i=0
@@ -611,22 +620,22 @@ for f in "$@"; do
   }
 
   FMT="${OUTPUT_FORMAT:-md}"
+  # 130 = user cancelled review or save. Anything else non-zero is a real failure.
+  rc=0
   if [[ "$REVIEW" -eq 1 ]]; then
-    if "$BIN" "$MODE" "$f_abs" --review-window "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"; then
-      emit_outputs "$f_abs" "$MODE" "$FMT"
-      ok=$((ok + 1))
-    else
-      echo "error: anonymize failed for: $f_abs" >&2
-      fail=$((fail + 1))
-    fi
+    "$BIN" "$MODE" "$f_abs" --review-window "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || rc=$?
   else
-    if "$BIN" "$MODE" "$f_abs" --quiet "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"; then
-      emit_outputs "$f_abs" "$MODE" "$FMT"
-      ok=$((ok + 1))
-    else
-      echo "error: anonymize failed for: $f_abs" >&2
-      fail=$((fail + 1))
-    fi
+    "$BIN" "$MODE" "$f_abs" --quiet "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    emit_outputs "$f_abs" "$MODE" "$FMT"
+    ok=$((ok + 1))
+  elif [[ "$rc" -eq 130 ]]; then
+    echo "cancelled: $f_abs" >&2
+    cancelled=$((cancelled + 1))
+  else
+    echo "error: anonymize failed for: $f_abs" >&2
+    fail=$((fail + 1))
   fi
 done
 
@@ -641,14 +650,30 @@ if [[ -f "$SUMMARY_JSON" ]] && [[ -s "$SUMMARY_JSON" ]]; then
 fi
 
 if [[ "$fail" -gt 0 ]]; then
-  echo "done: $ok ok, $fail failed (mode=$MODE)" >&2
+  if [[ "$cancelled" -gt 0 ]]; then
+    echo "done: $ok ok, $cancelled cancelled, $fail failed (mode=$MODE)" >&2
+  else
+    echo "done: $ok ok, $fail failed (mode=$MODE)" >&2
+  fi
   # Leave SUMMARY file for the caller when they own the path; drop ours on failure.
   if [[ "$SUMMARY_OWNED" -eq 1 ]]; then
     rm -f "$SUMMARY_JSON"
   fi
   exit 1
 fi
-echo "done: $ok file(s) ok (mode=$MODE)" >&2
+if [[ "$cancelled" -gt 0 ]]; then
+  echo "done: $ok ok, $cancelled cancelled (mode=$MODE)" >&2
+  if [[ "$ok" -eq 0 ]]; then
+    # Nothing was written. Tell the droplet this was a cancel, not an error.
+    if [[ "$SUMMARY_OWNED" -eq 1 ]]; then
+      rm -f "$SUMMARY_JSON"
+    fi
+    echo "RESULT:cancelled" >&2
+    exit 130
+  fi
+else
+  echo "done: $ok file(s) ok (mode=$MODE)" >&2
+fi
 
 want_open="${ANONYMIZER_OPEN:-}"
 if [[ ${#outputs[@]} -gt 0 ]]; then

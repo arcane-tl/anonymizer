@@ -28,6 +28,7 @@ else:
 
 from anonymizer import __version__
 from anonymizer.anonymize.config import load_config
+from anonymizer.anonymize.review import USER_CANCEL_EXIT
 from anonymizer.anonymize.templates import (
     Template,
     default_enabled_ids,
@@ -3087,6 +3088,8 @@ class OptionsApp(tk.Tk):
         self.update_idletasks()
         outputs: list[str] = []
         errors: list[str] = []
+        cancelled = 0
+        ok = 0
         summary_path = Path(
             tempfile.mkstemp(suffix=".json", prefix="anonymizer-summary-")[1]
         )
@@ -3102,11 +3105,17 @@ class OptionsApp(tk.Tk):
                 cmd = [*cli, mode, str(fpath), *common_flags]
                 _log(f"RUN: {cli[0] if cli else '?'} {mode} <file>")
                 proc = _run_cli(cmd, env)
-                if proc.returncode != 0:
+                kind = classify_cli_exit(int(proc.returncode or 0))
+                if kind == "cancelled":
+                    cancelled += 1
+                    _log(f"CANCEL {fpath.name}: exit {USER_CANCEL_EXIT}")
+                    continue
+                if kind == "failed":
                     err = (proc.stdout or "error").strip()
                     errors.append(f"{fpath.name}: {err}")
                     _log(f"FAIL {fpath.name}: exit {proc.returncode}")
                     continue
+                ok += 1
                 outs = _parse_outputs(proc.stdout or "", proc.stderr or "")
                 if not outs:
                     outs = _guess_outputs(
@@ -3124,16 +3133,27 @@ class OptionsApp(tk.Tk):
             self._set_working(False)
             _end_job_progress(progress_path, error=bool(errors and not outputs))
 
-        if errors and not outputs:
+        action = batch_ui_action(
+            ok=ok,
+            cancelled=cancelled,
+            failed=len(errors),
+            has_outputs=bool(outputs),
+        )
+        if action == "error":
             messagebox.showerror(
                 "Anonymizer",
                 "Something went wrong:\n\n" + "\n\n".join(errors[:3]),
                 parent=self,
             )
-            try:
-                summary_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _discard_summary(summary_path)
+            return
+        if action == "cancelled":
+            messagebox.showinfo(
+                "Anonymizer",
+                "Cancelled — no output written.",
+                parent=self,
+            )
+            _discard_summary(summary_path)
             return
 
         _open_summary(cli, summary_path, parent=self, errors=errors or None)
@@ -3206,6 +3226,7 @@ class OptionsApp(tk.Tk):
         # Windows / Linux: wait for CLI (review window is interactive).
         errors: list[str] = []
         cancelled = 0
+        ok = 0
         outputs: list[str] = []
         progress_path = _begin_job_progress(_cli_prefix(cmds[0] if cmds else []), src_files)
         if progress_path is not None:
@@ -3232,7 +3253,9 @@ class OptionsApp(tk.Tk):
                 continue
 
             code = int(proc.returncode or 0)
-            if code == 0:
+            kind = classify_cli_exit(code)
+            if kind == "ok":
+                ok += 1
                 outs = _parse_outputs(proc.stdout or "", proc.stderr or "")
                 if not outs and fpath is not None:
                     outs = _guess_outputs(
@@ -3244,7 +3267,7 @@ class OptionsApp(tk.Tk):
                 outputs.extend(outs)
                 _log(f"REVIEW ok outs={len(outs)}")
                 continue
-            if code == 130:
+            if kind == "cancelled":
                 cancelled += 1
                 _log("REVIEW cancelled (130)")
                 continue
@@ -3264,36 +3287,49 @@ class OptionsApp(tk.Tk):
             error=bool(errors and not outputs),
         )
 
-        if errors or cancelled:
+        action = batch_ui_action(
+            ok=ok,
+            cancelled=cancelled,
+            failed=len(errors),
+            has_outputs=bool(outputs),
+        )
+        try:
+            parent = self if self.winfo_exists() else None
+        except tk.TclError:
+            parent = None
+        if action in {"error", "cancelled"} and parent is not None:
             try:
-                if self.winfo_exists():
-                    self.deiconify()
-                    self.lift()
+                parent.deiconify()
+                parent.lift()
             except tk.TclError:
-                pass
+                parent = None
 
-        if errors and not cancelled:
+        if action == "error":
             messagebox.showerror(
                 "Anonymizer",
                 "Review / anonymize failed:\n\n"
                 + "\n".join(errors[:5])
                 + f"\n\nLog: {_log_path()}",
-                parent=self if self.winfo_exists() else None,
+                parent=parent,
             )
-        elif cancelled and not errors:
+            _discard_summary(summary_path)
+        elif action == "cancelled":
             messagebox.showinfo(
                 "Anonymizer",
                 "Review cancelled — no output written for cancelled file(s).",
-                parent=self if self.winfo_exists() else None,
+                parent=parent,
             )
-        elif not errors:
+            _discard_summary(summary_path)
+        else:
             _open_summary(
                 _cli_prefix(cmds[0] if cmds else []),
                 summary_path,
-                parent=self if self.winfo_exists() else None,
-                errors=None,
+                parent=parent,
+                errors=errors or None,
             )
-            _log(f"REVIEW done summary n_out={len(outputs)}")
+            _log(
+                f"REVIEW done summary n_out={len(outputs)} cancelled={cancelled}"
+            )
 
 
 def shlex_quote(s: str) -> str:
@@ -3448,6 +3484,51 @@ def _open_summary(
             summary_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def classify_cli_exit(code: int) -> str:
+    """Classify one anonymize process status.
+
+    ``ok`` wrote output. ``cancelled`` is a user cancel (exit 130).
+    Anything else is a real ``failed`` run.
+    """
+    if code == 0:
+        return "ok"
+    if code == USER_CANCEL_EXIT:
+        return "cancelled"
+    return "failed"
+
+
+def batch_ui_action(
+    *,
+    ok: int,
+    cancelled: int,
+    failed: int,
+    has_outputs: bool,
+) -> str:
+    """What the desktop window should do after a batch.
+
+    ``summary`` — at least one file was written.
+    ``cancelled`` — the user cancelled and nothing was written.
+    ``error`` — a real failure and nothing was written.
+
+    A cancel never selects the error dialog. Written files still open
+    the summary when other files were cancelled.
+    """
+    if has_outputs or ok > 0:
+        return "summary"
+    if failed > 0:
+        return "error"
+    if cancelled > 0:
+        return "cancelled"
+    return "summary"
+
+
+def _discard_summary(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _parse_outputs(stdout: str, stderr: str) -> list[str]:

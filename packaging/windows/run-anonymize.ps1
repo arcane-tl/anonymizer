@@ -103,6 +103,7 @@ if ($Format) {
 
 $ok = 0
 $fail = 0
+$cancelled = 0
 $outputs = New-Object System.Collections.Generic.List[string]
 
 foreach ($f in $files) {
@@ -116,9 +117,18 @@ foreach ($f in $files) {
     if ($Review) { $args += "--review-window" }
     else { $args += "--quiet" }
 
+    # 130 = user cancelled review or save. Do not count that as a failure.
+    $rc = 0
     try {
         & $bin @args
-        if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
+        if ($null -ne $LASTEXITCODE) { $rc = $LASTEXITCODE }
+    } catch {
+        Write-Host "error: anonymize failed for: $abs - $_" -ForegroundColor Red
+        $fail++
+        continue
+    }
+
+    if ($rc -eq 0) {
         $fmtUse = if ($Format) { $Format } else { "md" }
         if ($fmtUse -notin @("source", "native", "original")) {
             $md = Expected-MdPath $abs $mode
@@ -135,17 +145,32 @@ foreach ($f in $files) {
             }
         }
         $ok++
-    } catch {
-        Write-Host "error: anonymize failed for: $abs - $_" -ForegroundColor Red
+    } elseif ($rc -eq 130) {
+        Write-Host "cancelled: $abs"
+        $cancelled++
+    } else {
+        Write-Host "error: anonymize failed for: $abs - exit $rc" -ForegroundColor Red
         $fail++
     }
 }
 
 if ($fail -gt 0) {
-    Write-Host "done: $ok ok, $fail failed (mode=$mode)" -ForegroundColor Yellow
+    if ($cancelled -gt 0) {
+        Write-Host "done: $ok ok, $cancelled cancelled, $fail failed (mode=$mode)" -ForegroundColor Yellow
+    } else {
+        Write-Host "done: $ok ok, $fail failed (mode=$mode)" -ForegroundColor Yellow
+    }
     exit 1
 }
-Write-Host "done: $ok file(s) ok (mode=$mode)" -ForegroundColor Green
+if ($cancelled -gt 0) {
+    Write-Host "done: $ok ok, $cancelled cancelled (mode=$mode)"
+    if ($ok -eq 0) {
+        Write-Host "RESULT:cancelled"
+        exit 130
+    }
+} else {
+    Write-Host "done: $ok file(s) ok (mode=$mode)" -ForegroundColor Green
+}
 
 if ($env:ANONYMIZER_OPEN -match '^(1|y|yes)$' -and $outputs.Count -gt 0) {
     foreach ($o in $outputs) {
