@@ -16,6 +16,7 @@ from anonymizer.anonymize.mapping import (
     normalize_entity_text,
     placeholder_label,
 )
+from anonymizer.anonymize.surfaces import find_surface_spans
 
 # Same status a process gets from SIGINT. Wrappers and GUIs must treat this
 # as "the user cancelled", not as a failed anonymize.
@@ -114,19 +115,126 @@ def entity_type_from_placeholder(placeholder: str) -> str:
 
 
 def count_surface_occurrences(blocks: list[str], surface: str) -> int:
-    """Count non-overlapping exact occurrences of ``surface`` in blocks."""
+    """Count non-overlapping occurrences of ``surface`` in blocks.
+
+    Word-like surfaces must sit on a token boundary, same rule as redaction,
+    so ``Matti`` does not count inside ``Mattila``.
+    """
     if not surface:
         return 0
-    n = 0
-    for b in blocks:
-        start = 0
-        while True:
-            i = b.find(surface, start)
-            if i < 0:
-                break
-            n += 1
-            start = i + max(len(surface), 1)
-    return n
+    return sum(len(find_surface_spans(block, surface)) for block in blocks)
+
+
+def linked_surfaces(original: str, aliases: Iterable[str] | None = None) -> list[str]:
+    """Canonical cleartext plus linked aliases, exact strings, no duplicates."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in (original, *(aliases or ())):
+        clear = (raw or "").strip()
+        if not clear or clear in seen:
+            continue
+        seen.add(clear)
+        out.append(clear)
+    return out
+
+
+def _search_forms(surface: str) -> list[str]:
+    """Exact surface plus NBSP/space twins. Longer callers still sort these."""
+    forms: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        if value and value not in seen:
+            seen.add(value)
+            forms.append(value)
+
+    add(surface)
+    if "\u00a0" in surface:
+        add(surface.replace("\u00a0", " "))
+    if " " in surface:
+        add(surface.replace(" ", "\u00a0"))
+    return forms
+
+
+def _plan_redaction_spans(
+    text: str,
+    groups: Iterable[tuple[str, Iterable[str]]],
+) -> list[tuple[int, int, str]]:
+    """Non-overlapping ``(start, end, placeholder)`` spans in document order.
+
+    Longer surfaces are claimed first so ``Sami Lindholmille`` wins over
+    ``Sami Lindholm`` and a short alias cannot eat the inside of a longer
+    word (``Matti`` / ``Mattila``, ``Matin`` / ``Matinkylässä``).
+    """
+    if not text:
+        return []
+    jobs: list[tuple[int, str, str]] = []
+    for placeholder, surfaces in groups:
+        seen: set[str] = set()
+        for surface in surfaces:
+            for form in _search_forms((surface or "").strip()):
+                if form in seen:
+                    continue
+                seen.add(form)
+                jobs.append((-len(form), placeholder, form))
+    if not jobs:
+        return []
+    jobs.sort()
+    occupied = bytearray(len(text))
+    found: list[tuple[int, int, str]] = []
+    for _neg_len, placeholder, form in jobs:
+        for start, end in find_surface_spans(text, form):
+            if start < 0 or end > len(text) or start >= end:
+                continue
+            if any(occupied[start:end]):
+                continue
+            occupied[start:end] = b"\x01" * (end - start)
+            found.append((start, end, placeholder))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def review_highlight_spans(
+    text: str,
+    findings: Iterable[ReviewFinding],
+    *,
+    placeholders: Iterable[str] | None = None,
+) -> dict[str, list[tuple[int, int]]]:
+    """Spans the review window paints for each finding.
+
+    Includes the canonical surface and every linked alias. Overlaps are
+    resolved longest-first with token-boundary protection.
+    """
+    allowed = None if placeholders is None else set(placeholders)
+    groups: list[tuple[str, list[str]]] = []
+    for finding in findings:
+        if allowed is not None and finding.placeholder not in allowed:
+            continue
+        surfaces = linked_surfaces(finding.original, finding.aliases)
+        if surfaces:
+            groups.append((finding.placeholder, surfaces))
+    grouped: dict[str, list[tuple[int, int]]] = {}
+    for start, end, placeholder in _plan_redaction_spans(text, groups):
+        grouped.setdefault(placeholder, []).append((start, end))
+    return grouped
+
+
+def _count_linked(blocks: Iterable[str], surfaces: Iterable[str]) -> int:
+    group = ("_", list(surfaces))
+    return sum(len(_plan_redaction_spans(block, [group])) for block in blocks)
+
+
+def _clean_aliases(original: str, raw: Iterable[str] | None) -> list[str]:
+    """Drop blanks and the canonical surface itself; keep distinct casings."""
+    seen = {(original or "").strip()}
+    out: list[str] = []
+    for item in raw or []:
+        alias = (item or "").strip()
+        if not alias or alias in seen:
+            continue
+        seen.add(alias)
+        out.append(alias)
+    return out
 
 
 def collapse_ws(text: str) -> str:
@@ -161,20 +269,36 @@ def apply_mapping_to_text(
     mapping: dict[str, str],
     *,
     style: str = "placeholder",
+    extra: dict[str, list[str]] | None = None,
 ) -> str:
     """Replace original surfaces with placeholders (or delete) in ``text``.
 
     Longer surfaces first so multi-token names win over substrings.
+    ``extra`` lists linked aliases (inflections, first names, org short
+    forms) that share a placeholder. Word-like surfaces stay on a token
+    boundary. Placeholders absent from ``mapping`` are skipped.
     """
     if not mapping or not text:
         return text
-    pairs = sorted(mapping.items(), key=lambda kv: len(kv[1]), reverse=True)
-    out = text
-    for ph, original in pairs:
-        if not original:
-            continue
-        replacement = "" if style == "remove" else ph
-        out = out.replace(original, replacement)
+    groups: list[tuple[str, list[str]]] = []
+    for placeholder, original in mapping.items():
+        surfaces = [original]
+        for alias in (extra or {}).get(placeholder) or []:
+            surfaces.append(alias)
+        groups.append((placeholder, surfaces))
+    spans = _plan_redaction_spans(text, groups)
+    if spans:
+        parts: list[str] = []
+        cursor = 0
+        for start, end, placeholder in spans:
+            parts.append(text[cursor:start])
+            if style != "remove":
+                parts.append(placeholder)
+            cursor = end
+        parts.append(text[cursor:])
+        out = "".join(parts)
+    else:
+        out = text
     if style == "remove":
         out = re.sub(r"[^\S\n]{2,}", " ", out)
     return out
@@ -185,9 +309,12 @@ def apply_mapping_to_blocks(
     mapping: dict[str, str],
     *,
     style: str = "placeholder",
+    extra: dict[str, list[str]] | None = None,
 ) -> list[str]:
     """Apply :func:`apply_mapping_to_text` to each block."""
-    return [apply_mapping_to_text(b, mapping, style=style) for b in blocks]
+    return [
+        apply_mapping_to_text(b, mapping, style=style, extra=extra) for b in blocks
+    ]
 
 
 @dataclass
@@ -202,6 +329,9 @@ class ReviewFinding:
     occurrence_count: int = 1
     # Detector tags (spacy:fi, pattern:…); shown only when debug provenance is on
     detector_sources: list[str] = field(default_factory=list)
+    # Other cleartext that shares this placeholder (inflections, short names,
+    # org stems). The canonical string stays in ``original``.
+    aliases: list[str] = field(default_factory=list)
 
     @property
     def type_label(self) -> str:
@@ -233,14 +363,24 @@ class ReviewSession:
         pre_keep_clear: Iterable[str] | None = None,
         hit_meta: dict[str, dict] | None = None,
         show_sources: bool = False,
+        alias_surfaces: dict[str, list[str]] | None = None,
     ) -> ReviewSession:
-        """Build session from engine mapping (placeholder → original surface)."""
+        """Build session from engine mapping (placeholder → original surface).
+
+        ``alias_surfaces`` is optional and maps a placeholder to the other
+        cleartext strings that share it (person inflections, first-name-only
+        forms, ``bind_equivalent`` / org-stem short forms). Callers that only
+        have the 1-to-1 map keep the old one-surface behaviour.
+        """
         from anonymizer.anonymize.debug_log import sources_for_placeholder
 
         keep = {k for k in (pre_keep_clear or []) if k in mapping}
+        alias_map = alias_surfaces or {}
         findings: list[ReviewFinding] = []
+        blocks = list(original_blocks)
         for ph in sort_placeholders(mapping.keys()):
             original = mapping[ph]
+            aliases = _clean_aliases(original, alias_map.get(ph))
             dets = (
                 sources_for_placeholder(ph, hit_meta, surface=original)
                 if show_sources
@@ -253,13 +393,14 @@ class ReviewSession:
                     entity_type=entity_type_from_placeholder(ph),
                     enabled=ph not in keep,
                     source="auto",
-                    occurrence_count=count_surface_occurrences(
-                        original_blocks, original
+                    occurrence_count=_count_linked(
+                        blocks, linked_surfaces(original, aliases)
                     ),
                     detector_sources=list(dets),
+                    aliases=aliases,
                 )
             )
-        return cls(original_blocks=list(original_blocks), findings=findings)
+        return cls(original_blocks=blocks, findings=findings)
 
     def get(self, placeholder: str) -> ReviewFinding | None:
         return self._by_ph.get(placeholder)
@@ -286,6 +427,19 @@ class ReviewSession:
     def active_mapping(self) -> dict[str, str]:
         """Placeholder → original for findings still enabled (to redact)."""
         return {f.placeholder: f.original for f in self.findings if f.enabled}
+
+    def active_alias_surfaces(self) -> dict[str, list[str]]:
+        """Linked surfaces for findings still enabled.
+
+        Same shape as ``EntityMap.extra_clears`` / ``AnonymizeResult.alias_surfaces``.
+        Toggled-off findings are omitted so native PDF/DOCX scrub skips them.
+        """
+        out: dict[str, list[str]] = {}
+        for finding in self.findings:
+            if not finding.enabled or not finding.aliases:
+                continue
+            out[finding.placeholder] = list(finding.aliases)
+        return out
 
     def summary_counts(self) -> dict[str, int]:
         on = sum(1 for f in self.findings if f.enabled)
@@ -323,18 +477,23 @@ class ReviewSession:
         norm = normalize_entity_text(surface)
 
         for f in self.findings:
+            if placeholder_type_label(f.placeholder) != label:
+                continue
+            known = linked_surfaces(f.original, f.aliases)
+            if not any(normalize_entity_text(item) == norm for item in known):
+                continue
+            f.enabled = True
+            # Prefer longer/exact original if user selected different casing
+            # of the canonical surface. An alias selection must not replace it.
             if (
-                placeholder_type_label(f.placeholder) == label
-                and normalize_entity_text(f.original) == norm
+                normalize_entity_text(f.original) == norm
+                and len(surface) >= len(f.original)
             ):
-                f.enabled = True
-                # Prefer longer/exact original if user selected different casing
-                if len(surface) >= len(f.original):
-                    f.original = surface
-                f.occurrence_count = count_surface_occurrences(
-                    self.original_blocks, f.original
-                )
-                return f
+                f.original = surface
+            f.occurrence_count = _count_linked(
+                self.original_blocks, linked_surfaces(f.original, f.aliases)
+            )
+            return f
 
         ph = self._next_placeholder(ent)
         finding = ReviewFinding(
@@ -362,7 +521,10 @@ class ReviewSession:
         """
         mapping = self.active_mapping()
         blocks = apply_mapping_to_blocks(
-            self.original_blocks, mapping, style=style
+            self.original_blocks,
+            mapping,
+            style=style,
+            extra=self.active_alias_surfaces(),
         )
         return blocks, dict(mapping)
 
@@ -767,6 +929,7 @@ def interactive_review(
     risk: ReviewRisk | None = None,
     hit_meta: dict[str, dict] | None = None,
     show_sources: bool = False,
+    alias_surfaces: dict[str, list[str]] | None = None,
 ) -> ReviewSession:
     """Interactive review: terminal checklist or document window.
 
@@ -787,6 +950,9 @@ def interactive_review(
         Placeholders already rejected (e.g. from ``--reject``) start unchecked.
     hit_meta / show_sources
         When ``show_sources`` (debug provenance), attach detector chips to findings.
+    alias_surfaces
+        Placeholder → linked cleartext (inflections, short names, org stems).
+        Omitted callers keep one surface per finding.
     """
     console = console or Console(stderr=True)
     blocks = list(original_blocks or [])
@@ -801,6 +967,7 @@ def interactive_review(
         pre_keep_clear=pre_keep_clear,
         hit_meta=hit_meta,
         show_sources=show_sources,
+        alias_surfaces=alias_surfaces,
     )
 
     if not session.findings:

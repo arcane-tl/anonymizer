@@ -1,0 +1,516 @@
+"""Review keeps every linked surface, not only the canonical string.
+
+Person inflections, first-name-only forms, and org short forms that share a
+placeholder must be highlighted, counted, and redacted together. Turning a
+finding off puts all of those surfaces back, in Markdown and in the native
+DOCX/PDF surface list.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from anonymizer.anonymize.config import AnonymizerConfig
+from anonymizer.anonymize.engine import DocumentAnonymizer
+from anonymizer.anonymize.review import (
+    ReviewSession,
+    linked_surfaces,
+)
+from anonymizer.anonymize.surfaces import (
+    find_surface_spans,
+    form_in_text,
+    surfaces_from_mapping,
+)
+from anonymizer.cli import _preprocess_argv, app
+from anonymizer.extract import extract_document
+from anonymizer.gui.review_window import (
+    finding_highlight_spans,
+    finding_matches_query,
+    text_offset_to_tk_index,
+)
+from anonymizer.models import AnonymizeResult, BlockKind, LanguageDecision
+from anonymizer.output.native import write_native_redacted
+
+REPO = Path(__file__).resolve().parents[1]
+FI_SAMPLE = REPO / "samples" / "fi" / "palvelusopimus_suomenkieliset_nimet_testi.docx"
+_PERSON_TAG = re.compile(r"\[PERSON_\d+\]")
+
+runner = CliRunner()
+
+
+def _invoke(args: list[str]):
+    rewritten = _preprocess_argv(["anonymize", *args])
+    assert rewritten is not None
+    return runner.invoke(app, rewritten[1:])
+
+
+def _session(blocks: list[str], mapping: dict[str, str], aliases: dict[str, list[str]]):
+    return ReviewSession.from_mapping(blocks, mapping, alias_surfaces=aliases)
+
+
+def _person_findings(session: ReviewSession):
+    return [f for f in session.findings if f.type_label == "PERSON"]
+
+
+def _covered(text: str, form: str, spans: list[tuple[int, int]]) -> bool:
+    hits = find_surface_spans(text, form)
+    if not hits:
+        return False
+    return all(any(s <= start and end <= e for s, e in spans) for start, end in hits)
+
+
+def _docx_corpus(path: Path) -> str:
+    from docx import Document
+
+    document = Document(str(path))
+    parts = [p.text for p in document.paragraphs]
+
+    def walk(table) -> None:
+        for row in table.rows:
+            for cell in row.cells:
+                parts.append(cell.text)
+                for nested in cell.tables:
+                    walk(nested)
+
+    for table in document.tables:
+        walk(table)
+    for section in document.sections:
+        for part in (
+            section.header,
+            section.footer,
+            section.first_page_header,
+            section.first_page_footer,
+            section.even_page_header,
+            section.even_page_footer,
+        ):
+            if part is None:
+                continue
+            parts.extend(p.text for p in part.paragraphs)
+            for table in part.tables:
+                walk(table)
+    return "\n".join(parts)
+
+
+def _assert_forms_absent(text: str, forms: list[str]) -> None:
+    leaked = [form for form in forms if form_in_text(text, form)]
+    assert leaked == []
+
+
+def _assert_forms_present(text: str, forms: list[str]) -> None:
+    missing = [form for form in forms if not form_in_text(text, form)]
+    assert missing == []
+
+
+@pytest.fixture(scope="module")
+def fi_names():
+    doc = extract_document(FI_SAMPLE)
+    blocks = [b.text for b in doc.blocks]
+    cfg = AnonymizerConfig(mode="strict", lang="fi")
+    cfg.apply_mode()
+    engine_blocks, result = DocumentAnonymizer(cfg).anonymize_blocks(
+        blocks, lang_flag="fi"
+    )
+    return {
+        "doc": doc,
+        "blocks": blocks,
+        "engine_blocks": engine_blocks,
+        "result": result,
+    }
+
+
+def test_from_mapping_without_aliases_stays_one_surface():
+    blocks = ["Sami Lindholm ja Samille."]
+    session = ReviewSession.from_mapping(blocks, {"[PERSON_1]": "Sami Lindholm"})
+    assert session.get("[PERSON_1]").aliases == []
+    anon, _mapping = session.apply()
+    assert "Sami Lindholm" not in anon[0]
+    assert "Samille" in anon[0]
+
+
+def test_alias_selection_reenables_the_same_finding():
+    blocks = ["Kirje Samille ja Sami Lindholm. Sekä Maija Korhonen."]
+    session = _session(
+        blocks,
+        {"[PERSON_1]": "Sami Lindholm"},
+        {"[PERSON_1]": ["Samille", "Sami"]},
+    )
+    session.set_enabled("[PERSON_1]", False)
+    again = session.add_redaction("Samille", "PERSON")
+    assert again.placeholder == "[PERSON_1]"
+    assert again.enabled is True
+    assert again.original == "Sami Lindholm"
+    assert session.summary_counts()["user_added"] == 0
+
+    added = session.add_redaction("Maija Korhonen", "PERSON")
+    assert added.placeholder == "[PERSON_2]"
+    assert added.source == "user"
+    anon, active = session.apply()
+    assert "Samille" not in anon[0]
+    assert "Sami Lindholm" not in anon[0]
+    assert "Maija Korhonen" not in anon[0]
+    assert active["[PERSON_2]"] == "Maija Korhonen"
+
+
+def test_review_token_boundary_and_toggle_roundtrip(tmp_path: Path):
+    text = (
+        "Matti Virtanen ja Matin sopimus. Mattila Oy voittaa. "
+        "Palaveri on Matinkylässä. Matille soitettiin. "
+        "Oy Demofirma Ab (myöhemmin Demofirma) vastaa."
+    )
+    blocks = [text]
+    mapping = {
+        "[PERSON_1]": "Matti Virtanen",
+        "[ORG_1]": "Oy Demofirma Ab",
+    }
+    aliases = {
+        "[PERSON_1]": ["Matille", "Matin", "Matti"],
+        "[ORG_1]": ["Demofirma"],
+    }
+    session = _session(blocks, mapping, aliases)
+    person = session.get("[PERSON_1]")
+    org = session.get("[ORG_1]")
+    assert person is not None and org is not None
+    assert "Demofirma" in org.aliases
+
+    spans = finding_highlight_spans(text, [person, org])
+    person_spans = spans["[PERSON_1]"]
+    org_spans = spans["[ORG_1]"]
+    for form in ("Matti Virtanen", "Matin", "Matille"):
+        assert _covered(text, form, person_spans), form
+    assert _covered(text, "Demofirma", org_spans)
+    assert _covered(text, "Oy Demofirma Ab", org_spans)
+    for kept in ("Mattila", "Matinkylässä"):
+        at = text.index(kept)
+        assert not any(s <= at < e for s, e in person_spans), kept
+    assert finding_matches_query(person, "matille")
+    assert finding_matches_query(org, "demofirma")
+    assert person.occurrence_count == len(person_spans)
+
+    anon, active = session.apply()
+    _assert_forms_absent(
+        anon[0], ["Matti Virtanen", "Matin", "Matille", "Matti", "Demofirma", "Oy Demofirma Ab"]
+    )
+    assert "Mattila Oy" in anon[0]
+    assert "Matinkylässä" in anon[0]
+    assert "[PERSON_1]la" not in anon[0]
+    assert "[PERSON_1]kylässä" not in anon[0]
+
+    session.set_enabled("[PERSON_1]", False)
+    anon, active = session.apply()
+    _assert_forms_present(anon[0], ["Matti Virtanen", "Matin", "Matille"])
+    assert "Mattila Oy" in anon[0]
+    _assert_forms_absent(anon[0], ["Demofirma", "Oy Demofirma Ab"])
+    cleared = surfaces_from_mapping(active, extra=session.active_alias_surfaces())
+    assert {s.clear for s in cleared} == {"Oy Demofirma Ab", "Demofirma"}
+
+    session.set_enabled("[PERSON_1]", True)
+    anon, active = session.apply()
+    _assert_forms_absent(
+        anon[0], ["Matti Virtanen", "Matin", "Matille", "Matti", "Demofirma"]
+    )
+    restored = surfaces_from_mapping(active, extra=session.active_alias_surfaces())
+    assert {"Matti", "Matin", "Matille", "Matti Virtanen", "Demofirma"} <= {
+        s.clear for s in restored
+    }
+
+    src = tmp_path / "in.docx"
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph(text)
+    table = document.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "Matti Virtanen, Matille, Demofirma"
+    document.save(src)
+
+    def _native(dest: Path, current: ReviewSession):
+        stats = write_native_redacted(
+            src,
+            dest,
+            current.active_mapping(),
+            extra_surfaces=current.active_alias_surfaces(),
+        )
+        assert stats is not None
+        return _docx_corpus(dest)
+
+    session.set_enabled("[PERSON_1]", False)
+    off = _native(tmp_path / "off.docx", session)
+    _assert_forms_present(off, ["Matti Virtanen", "Matille", "Matin"])
+    _assert_forms_absent(off, ["Demofirma", "Oy Demofirma Ab"])
+    assert "Mattila Oy" in off
+
+    session.set_enabled("[PERSON_1]", True)
+    on = _native(tmp_path / "on.docx", session)
+    _assert_forms_absent(
+        on, ["Matti Virtanen", "Matin", "Matille", "Matti", "Demofirma", "Oy Demofirma Ab"]
+    )
+    assert "Mattila Oy" in on
+    assert "Matinkylässä" in on
+    assert "[PERSON_1]la" not in on
+
+    import pymupdf as fitz
+
+    pdf_src = tmp_path / "in.pdf"
+    pdf_off = tmp_path / "off.pdf"
+    pdf_on = tmp_path / "on.pdf"
+    pdf = fitz.open()
+    page = pdf.new_page()
+    # Two short lines so the text layer is not clipped at the page edge.
+    page.insert_text(
+        (72, 72),
+        "Matti Virtanen ja Matin sopimus. Mattila Oy voittaa.",
+    )
+    page.insert_text(
+        (72, 96),
+        "Palaveri on Matinkylässä. Matille soitettiin.",
+    )
+    page.insert_text(
+        (72, 120),
+        "Oy Demofirma Ab (myöhemmin Demofirma) vastaa.",
+    )
+    pdf.save(pdf_src)
+    pdf.close()
+
+    session.set_enabled("[PERSON_1]", False)
+    write_native_redacted(
+        pdf_src,
+        pdf_off,
+        session.active_mapping(),
+        extra_surfaces=session.active_alias_surfaces(),
+    )
+    off_doc = fitz.open(pdf_off)
+    off_pdf = off_doc[0].get_text()
+    off_doc.close()
+    _assert_forms_present(off_pdf, ["Matti Virtanen", "Matin", "Matille"])
+    assert "Mattila" in off_pdf
+    assert "Demofirma" not in off_pdf
+
+    session.set_enabled("[PERSON_1]", True)
+    write_native_redacted(
+        pdf_src,
+        pdf_on,
+        session.active_mapping(),
+        extra_surfaces=session.active_alias_surfaces(),
+    )
+    on_doc = fitz.open(pdf_on)
+    on_pdf = on_doc[0].get_text()
+    on_doc.close()
+    assert "Mattila" in on_pdf
+    assert "Matinkylässä" in on_pdf
+    _assert_forms_absent(
+        on_pdf, ["Matti Virtanen", "Matin", "Matille", "Demofirma", "Oy Demofirma Ab"]
+    )
+
+
+def test_review_redacts_engine_org_short_form():
+    text = (
+        "Oy Demofirma Ab (myöhemmin Demofirma) sitoutuu toimittamaan. "
+        "Demofirma vastaa viivästyksistä."
+    )
+    cfg = AnonymizerConfig(mode="strict", lang="fi")
+    cfg.apply_mode()
+    result = DocumentAnonymizer(cfg).anonymize_text(text, lang_flag="fi")
+    org = next(
+        ph for ph, original in result.mapping.items() if original == "Oy Demofirma Ab"
+    )
+    assert "Demofirma" in (result.alias_surfaces.get(org) or [])
+    session = _session([text], result.mapping, result.alias_surfaces)
+    finding = session.get(org)
+    assert finding is not None
+    spans = finding_highlight_spans(text, [finding])[org]
+    short_at = text.index("myöhemmin Demofirma") + len("myöhemmin ")
+    assert any(start == short_at and text[start:end] == "Demofirma" for start, end in spans)
+    anon, _active = session.apply()
+    _assert_forms_absent(anon[0], ["Demofirma", "Oy Demofirma Ab"])
+
+    session.set_enabled(org, False)
+    anon, active = session.apply()
+    assert "Oy Demofirma Ab" in anon[0]
+    assert "myöhemmin Demofirma" in anon[0]
+    surfaces = surfaces_from_mapping(active, extra=session.active_alias_surfaces())
+    assert all(item.clear not in {"Demofirma", "Oy Demofirma Ab"} for item in surfaces)
+
+    session.set_enabled(org, True)
+    _anon, active = session.apply()
+    surfaces = surfaces_from_mapping(active, extra=session.active_alias_surfaces())
+    assert any(item.clear == "Demofirma" and item.placeholder == org for item in surfaces)
+
+
+def test_review_finnish_inflected_names_65(fi_names, tmp_path: Path):
+    blocks = fi_names["blocks"]
+    result = fi_names["result"]
+    doc = fi_names["doc"]
+    session = _session(blocks, result.mapping, result.alias_surfaces)
+    people = _person_findings(session)
+    forms: list[str] = []
+    for finding in people:
+        forms.extend(linked_surfaces(finding.original, finding.aliases))
+    assert len(people) == 6
+    assert len(forms) == 65
+    assert len(set(forms)) == 65
+
+    joined = "\n\n".join(blocks)
+    span_map = finding_highlight_spans(joined, people)
+    all_spans = [span for spans in span_map.values() for span in spans]
+    assert len(all_spans) == 85
+    assert sum(f.occurrence_count for f in people) == 85
+    for form in forms:
+        owner = next(
+            f.placeholder
+            for f in people
+            if form in linked_surfaces(f.original, f.aliases)
+        )
+        assert _covered(joined, form, span_map[owner]), form
+        assert any(joined[start:end] == form for start, end in span_map[owner]), form
+
+    anon, _active = session.apply()
+    review_mentions = len(_PERSON_TAG.findall("\n\n".join(anon)))
+    engine_mentions = len(_PERSON_TAG.findall("\n\n".join(fi_names["engine_blocks"])))
+    assert review_mentions == 85
+    assert engine_mentions == 85
+    _assert_forms_absent("\n\n".join(anon), forms)
+    # Ordinary words that share a prefix with a name stay visible.
+    assert "Samoin" in "\n\n".join(anon)
+    assert "Asiakas" in "\n\n".join(anon)
+
+    table_had_name = False
+    for block, redacted in zip(doc.blocks, anon, strict=True):
+        if block.kind != BlockKind.TABLE_CELL:
+            continue
+        if any(form_in_text(block.text, form) for form in forms):
+            table_had_name = True
+        _assert_forms_absent(redacted, forms)
+    assert table_had_name
+
+    dest = tmp_path / "out.docx"
+    stats = write_native_redacted(
+        FI_SAMPLE,
+        dest,
+        session.active_mapping(),
+        extra_surfaces=session.active_alias_surfaces(),
+    )
+    assert stats is not None
+    native = _docx_corpus(dest)
+    _assert_forms_absent(native, forms)
+    assert "Samoin" in native
+    assert "Asiakas" in native
+
+    sami = next(f for f in people if f.original == "Sami Lindholm")
+    sami_forms = linked_surfaces(sami.original, sami.aliases)
+    others = [form for form in forms if form not in sami_forms]
+    session.set_enabled(sami.placeholder, False)
+    cleared, active = session.apply()
+    cleared_text = "\n\n".join(cleared)
+    _assert_forms_present(cleared_text, sami_forms)
+    _assert_forms_absent(cleared_text, others)
+    native_surfaces = surfaces_from_mapping(
+        active, extra=session.active_alias_surfaces()
+    )
+    native_clears = {item.clear for item in native_surfaces}
+    assert not (set(sami_forms) & native_clears)
+    assert set(others) <= native_clears
+
+    off = tmp_path / "off.docx"
+    write_native_redacted(
+        FI_SAMPLE,
+        off,
+        active,
+        extra_surfaces=session.active_alias_surfaces(),
+    )
+    off_text = _docx_corpus(off)
+    _assert_forms_present(off_text, sami_forms)
+    _assert_forms_absent(off_text, others)
+
+    session.set_enabled(sami.placeholder, True)
+    restored, active = session.apply()
+    _assert_forms_absent("\n\n".join(restored), forms)
+    back = surfaces_from_mapping(active, extra=session.active_alias_surfaces())
+    assert set(forms) <= {item.clear for item in back}
+
+
+def test_tk_index_and_alias_search():
+    text = "ab\ncd"
+    assert text_offset_to_tk_index(text, 0) == "1.0"
+    assert text_offset_to_tk_index(text, 2) == "1.2"
+    assert text_offset_to_tk_index(text, 3) == "2.0"
+    assert text_offset_to_tk_index(text, 5) == "2.2"
+    session = _session(
+        ["Samille"],
+        {"[PERSON_1]": "Sami Lindholm"},
+        {"[PERSON_1]": ["Samille"]},
+    )
+    finding = session.get("[PERSON_1]")
+    assert finding is not None
+    assert finding_matches_query(finding, "samille")
+    assert not finding_matches_query(finding, "mattila")
+
+
+def test_cli_review_and_reject_keep_linked_surfaces(tmp_path: Path, monkeypatch):
+    mapping = {"[PERSON_1]": "Sami Lindholm", "[PHONE_1]": "0401234567"}
+    aliases = {"[PERSON_1]": ["Samille"]}
+    seen: dict = {}
+
+    def fake_blocks(self, blocks_text_list, lang_flag=None, progress=None):
+        anon = []
+        for block in blocks_text_list:
+            text = block.replace("Sami Lindholm", "[PERSON_1]").replace(
+                "Samille", "[PERSON_1]"
+            )
+            text = text.replace("0401234567", "[PHONE_1]")
+            anon.append(text)
+        result = AnonymizeResult(
+            anonymized_text="\n\n".join(anon),
+            entity_counts={"PERSON": 1, "PHONE_NUMBER": 1},
+            mapping=dict(mapping),
+            language=LanguageDecision(
+                mode="forced",
+                detected=["fi"],
+                nlp_passes=["fi"],
+                reason="test",
+            ),
+            mode=self.config.mode,
+            redact_style=self.config.redact_style,
+            alias_surfaces={key: list(value) for key, value in aliases.items()},
+        )
+        return anon, result
+
+    def fake_review(review_mapping, **kwargs):
+        seen["alias_surfaces"] = kwargs.get("alias_surfaces")
+        return ReviewSession.from_mapping(
+            kwargs.get("original_blocks") or [],
+            review_mapping,
+            alias_surfaces=kwargs.get("alias_surfaces"),
+        )
+
+    monkeypatch.setattr("anonymizer.cli.require_review_capable", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "anonymizer.cli.DocumentAnonymizer.anonymize_blocks", fake_blocks
+    )
+    monkeypatch.setattr("anonymizer.cli.interactive_review", fake_review)
+
+    src = tmp_path / "note.txt"
+    src.write_text(
+        "Kirje Samille ja Sami Lindholm, puh 0401234567.\n", encoding="utf-8"
+    )
+    out = tmp_path / "out.md"
+    reviewed = _invoke([str(src), "-o", str(out), "--review", "-q", "--lang", "fi"])
+    assert reviewed.exit_code == 0, reviewed.output
+    assert seen["alias_surfaces"]["[PERSON_1]"] == ["Samille"]
+    body = out.read_text(encoding="utf-8")
+    assert "Samille" not in body
+    assert "Sami Lindholm" not in body
+    assert "0401234567" not in body
+    assert "[PERSON_1]" in body
+
+    rejected = tmp_path / "rejected.md"
+    result = _invoke(
+        [str(src), "-o", str(rejected), "--reject", "PHONE_1", "-q", "--lang", "fi"]
+    )
+    assert result.exit_code == 0, result.output
+    kept = rejected.read_text(encoding="utf-8")
+    assert "0401234567" in kept
+    assert "Samille" not in kept
+    assert "Sami Lindholm" not in kept

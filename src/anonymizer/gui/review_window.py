@@ -18,6 +18,7 @@ from anonymizer.anonymize.review import (
     ReviewSession,
     count_surface_occurrences,
     resolve_surface_in_blocks,
+    review_highlight_spans,
 )
 
 try:
@@ -213,6 +214,43 @@ def format_finding_label(f: ReviewFinding, *, max_original: int = _LIST_SNIPPET_
 def format_finding_row(f: ReviewFinding, *, max_original: int = _LIST_SNIPPET_MAX) -> str:
     mark = "[x]" if f.enabled else "[ ]"
     return f"{mark} {format_finding_label(f, max_original=max_original)}"
+
+
+def text_offset_to_tk_index(text: str, offset: int) -> str:
+    """Map a character offset in ``text`` to a Tk ``line.col`` index."""
+    if offset < 0:
+        offset = 0
+    if offset > len(text):
+        offset = len(text)
+    line = text.count("\n", 0, offset) + 1
+    last_nl = text.rfind("\n", 0, offset)
+    col = offset if last_nl < 0 else offset - (last_nl + 1)
+    return f"{line}.{col}"
+
+
+def finding_highlight_spans(
+    text: str,
+    findings: list[ReviewFinding],
+    *,
+    placeholders: list[str] | None = None,
+) -> dict[str, list[tuple[int, int]]]:
+    """Spans the review document paints for ``findings``.
+
+    Canonical text and every linked alias, longest surface first, with
+    token-boundary protection. The window uses this for both highlight
+    and the per-finding occurrence count.
+    """
+    return review_highlight_spans(text, findings, placeholders=placeholders)
+
+
+def finding_matches_query(finding: ReviewFinding, query: str) -> bool:
+    """True when the findings search box should keep this row."""
+    q = (query or "").casefold().strip()
+    if not q:
+        return True
+    if q in finding.placeholder.casefold() or q in (finding.original or "").casefold():
+        return True
+    return any(q in (alias or "").casefold() for alias in finding.aliases)
 
 
 def _shortcut_help_text() -> str:
@@ -2436,7 +2474,7 @@ def run_review_window(
         for f in session.findings:
             if ft != "All" and f.type_label != ft:
                 continue
-            if q and q not in f.original.casefold() and q not in f.placeholder.casefold():
+            if not finding_matches_query(f, q):
                 continue
             out.append(f)
         return out
@@ -2638,17 +2676,15 @@ def run_review_window(
         if refresh_doc:
             _refresh_doc(scroll_to_selected=False)
 
-    def _paint_finding(f: ReviewFinding, tag: str) -> None:
-        if not f.original:
-            return
-        start = "1.0"
-        while True:
-            idx = doc.search(f.original, start, stopindex=tk.END, nocase=False)
-            if not idx:
-                break
-            end = f"{idx}+{len(f.original)}c"
-            doc.tag_add(tag, idx, end)
-            start = end
+    def _tag_spans(
+        raw: str, spans: list[tuple[int, int]], tag: str
+    ) -> None:
+        for start, end in spans:
+            doc.tag_add(
+                tag,
+                text_offset_to_tk_index(raw, start),
+                text_offset_to_tk_index(raw, end),
+            )
 
     def _refresh_doc(*, scroll_to_selected: bool = False) -> None:
         try:
@@ -2665,26 +2701,24 @@ def run_review_window(
             _status()
             return
 
-        doc.insert("1.0", "\n\n".join(session.original_blocks))
+        raw = "\n\n".join(session.original_blocks)
+        doc.insert("1.0", raw)
 
         visible_set = set(visible_ph)
-        ordered = sorted(
-            (
-                f
-                for f in session.findings
-                if f.enabled and f.placeholder in visible_set
-            ),
-            key=lambda f: len(f.original),
-            reverse=True,
-        )
+        ordered = [
+            f
+            for f in session.findings
+            if f.enabled and f.placeholder in visible_set
+        ]
+        span_map = finding_highlight_spans(raw, ordered)
         for f in ordered:
-            _paint_finding(f, "hl_REDACT")
+            _tag_spans(raw, span_map.get(f.placeholder, []), "hl_REDACT")
 
         sel = selected_ph[0]
         if sel and sel in visible_set:
             f_sel = session.get(sel)
             if f_sel and f_sel.enabled:
-                _paint_finding(f_sel, "hl_SELECTED")
+                _tag_spans(raw, span_map.get(sel, []), "hl_SELECTED")
 
         doc.configure(state=tk.NORMAL)
         try:
@@ -2699,16 +2733,20 @@ def run_review_window(
 
         if scroll_to_selected and sel and sel in visible_set:
             f_sel = session.get(sel)
-            if f_sel and f_sel.original:
-                idx = doc.search(f_sel.original, "1.0", stopindex=tk.END)
-                if idx:
-                    doc.see(idx)
-                    doc.mark_set(tk.INSERT, idx)
-                    try:
-                        a, b = doc.yview()
-                        doc_scroll.set(a, b)
-                    except tk.TclError:
-                        pass
+            spans = span_map.get(sel, []) if f_sel and f_sel.enabled else []
+            idx = ""
+            if spans:
+                idx = text_offset_to_tk_index(raw, spans[0][0])
+            elif f_sel and f_sel.original:
+                idx = doc.search(f_sel.original, "1.0", stopindex=tk.END) or ""
+            if idx:
+                doc.see(idx)
+                doc.mark_set(tk.INSERT, idx)
+                try:
+                    a, b = doc.yview()
+                    doc_scroll.set(a, b)
+                except tk.TclError:
+                    pass
         _status()
 
     def _current_list_index() -> int:

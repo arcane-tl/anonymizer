@@ -801,6 +801,7 @@ def _run_pipeline(
                     risk=review_risk,
                     hit_meta=getattr(result, "hit_meta", None) or {},
                     show_sources=bool(cfg.debug),
+                    alias_surfaces=result.alias_surfaces,
                 )
             except SystemExit as exc:
                 # Cancel is exit 130. A text SystemExit is a real error
@@ -841,6 +842,7 @@ def _run_pipeline(
             )
             anon_blocks, new_map = session.apply(style=apply_style)
             result.mapping = new_map
+            result.alias_surfaces = session.active_alias_surfaces()
             result.proposals = {}
             result.entity_counts = recount_entities(new_map)
             result.anonymized_text = "\n\n".join(anon_blocks)
@@ -877,7 +879,10 @@ def _run_pipeline(
         elif pre_keep and result.mapping:
             # --reject only (no interactive review)
             session = ReviewSession.from_mapping(
-                block_texts, result.mapping, pre_keep_clear=pre_keep
+                block_texts,
+                result.mapping,
+                pre_keep_clear=pre_keep,
+                alias_surfaces=result.alias_surfaces,
             )
             apply_style = (
                 "placeholder"
@@ -886,6 +891,7 @@ def _run_pipeline(
             )
             anon_blocks, new_map = session.apply(style=apply_style)
             result.mapping = new_map
+            result.alias_surfaces = session.active_alias_surfaces()
             result.entity_counts = recount_entities(new_map)
             result.anonymized_text = "\n\n".join(anon_blocks)
             if not quiet:
