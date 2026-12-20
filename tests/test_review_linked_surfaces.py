@@ -514,3 +514,120 @@ def test_cli_review_and_reject_keep_linked_surfaces(tmp_path: Path, monkeypatch)
     assert "0401234567" in kept
     assert "Samille" not in kept
     assert "Sami Lindholm" not in kept
+
+
+def test_review_redacts_newline_wrapped_name_unless_rejected():
+    """``Sami\\nLindholm`` follows the finding, same as a normal run."""
+    text = "Hei\nSami\nLindholm\nja Maija Korhonen."
+    session = _session(
+        [text],
+        {"[PERSON_1]": "Sami Lindholm", "[PERSON_2]": "Maija Korhonen"},
+        {},
+    )
+    anon, _active = session.apply()
+    assert "Sami\nLindholm" not in anon[0]
+    assert not form_in_text(anon[0], "Sami")
+    assert not form_in_text(anon[0], "Lindholm")
+    assert "Maija Korhonen" not in anon[0]
+    assert "[PERSON_1]" in anon[0]
+    assert "[PERSON_2]" in anon[0]
+
+    session.set_enabled("[PERSON_1]", False)
+    anon, _active = session.apply()
+    assert "Sami\nLindholm" in anon[0]
+    assert "Maija Korhonen" not in anon[0]
+    assert "[PERSON_1]" not in anon[0]
+
+    session.set_enabled("[PERSON_2]", False)
+    anon, _active = session.apply()
+    assert "Sami\nLindholm" in anon[0]
+    assert "Maija Korhonen" in anon[0]
+    assert "[PERSON_" not in anon[0]
+
+
+def test_review_redacts_orphan_all_caps_surname_unless_rejected():
+    """A lone ``VIRTANEN`` line follows ``SAMI VIRTANEN`` when that finding is on."""
+    text = "Nimi\nSAMI VIRTANEN\n\nVIRTANEN\n"
+    session = _session([text], {"[PERSON_1]": "SAMI VIRTANEN"}, {})
+    anon, _active = session.apply()
+    assert "SAMI VIRTANEN" not in anon[0]
+    assert not re.search(r"(?m)^VIRTANEN\s*$", anon[0])
+    assert "[PERSON_1]" in anon[0]
+
+    session.set_enabled("[PERSON_1]", False)
+    anon, _active = session.apply()
+    assert "SAMI VIRTANEN" in anon[0]
+    assert re.search(r"(?m)^VIRTANEN\s*$", anon[0])
+    assert "[PERSON_1]" not in anon[0]
+
+
+def test_review_redacts_leftover_all_caps_person_token_unless_rejected():
+    """A leftover ALL-CAPS token is removed only while its person finding is on."""
+    text = "Muistiinpano MIKAEL ja MIKAEL KORHONEN. MIKAELINEN jää. Mattila Oy."
+    session = _session([text], {"[PERSON_1]": "MIKAEL KORHONEN"}, {})
+    anon, _active = session.apply()
+    assert "Muistiinpano MIKAEL ja" not in anon[0]
+    assert "MIKAEL KORHONEN" not in anon[0]
+    assert "MIKAELINEN" in anon[0]
+    assert "Mattila Oy" in anon[0]
+    assert "[PERSON_1]" in anon[0]
+
+    session.set_enabled("[PERSON_1]", False)
+    anon, _active = session.apply()
+    assert "Muistiinpano MIKAEL ja" in anon[0]
+    assert "MIKAEL KORHONEN" in anon[0]
+    assert "MIKAELINEN" in anon[0]
+    assert "[PERSON_1]" not in anon[0]
+
+
+def test_rejected_name_is_not_clipped_by_another_caps_pass():
+    """Turning Maija off must leave her surname intact while Sami stays redacted."""
+    text = "SAMI VIRTANEN tapasi MAIJA VIRTANEN."
+    session = _session(
+        [text],
+        {"[PERSON_1]": "SAMI VIRTANEN", "[PERSON_2]": "MAIJA VIRTANEN"},
+        {},
+    )
+    session.set_enabled("[PERSON_2]", False)
+    anon, _active = session.apply()
+    assert "MAIJA VIRTANEN" in anon[0]
+    assert "SAMI VIRTANEN" not in anon[0]
+    assert "[PERSON_2]" not in anon[0]
+
+
+def test_add_redaction_keeps_selected_alias_casing():
+    """Re-enabling via ``samille`` must redact that casing, not only ``Samille``."""
+    blocks = ["Kirje samille, Samille ja Sami Lindholm."]
+    session = _session(
+        blocks,
+        {"[PERSON_1]": "Sami Lindholm"},
+        {"[PERSON_1]": ["Samille"]},
+    )
+    session.set_enabled("[PERSON_1]", False)
+    again = session.add_redaction("samille", "PERSON")
+    assert again.placeholder == "[PERSON_1]"
+    assert again.enabled is True
+    assert again.original == "Sami Lindholm"
+    assert "samille" in again.aliases
+    assert "Samille" in again.aliases
+    anon, _active = session.apply()
+    assert "samille" not in anon[0]
+    assert "Samille" not in anon[0]
+    assert "Sami Lindholm" not in anon[0]
+    assert "[PERSON_1]" in anon[0]
+
+
+def test_add_redaction_keeps_previous_canonical_casing():
+    """Replacing the canonical string must not drop the previous exact casing."""
+    blocks = ["Nimi Samille ja myös samille."]
+    session = ReviewSession.from_mapping(blocks, {"[PERSON_1]": "Samille"})
+    session.set_enabled("[PERSON_1]", False)
+    again = session.add_redaction("samille", "PERSON")
+    assert again.placeholder == "[PERSON_1]"
+    assert again.original == "samille"
+    assert "Samille" in again.aliases
+    assert "samille" not in again.aliases
+    anon, _active = session.apply()
+    assert "Samille" not in anon[0]
+    assert "samille" not in anon[0]
+    assert "[PERSON_1]" in anon[0]

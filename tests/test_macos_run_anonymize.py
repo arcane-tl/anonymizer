@@ -433,16 +433,20 @@ def test_run_anonymize_success_done_line_unchanged(tmp_path: Path, script_env: d
 
 
 def test_applescript_cancel_does_not_show_error_dialog():
-    """Droplet must not raise the stop-sign dialog when the user cancels."""
+    """Droplet stays quiet only for exit 130, and still shows real failures.
+
+    A non-130 error must not be treated as a cancel just because stderr
+    or a path contains ``RESULT:cancelled``.
+    """
     script = (REPO / "packaging" / "macos" / "Anonymizer.applescript").read_text(
         encoding="utf-8"
     )
     start = script.index("set exitCode to 0")
     end = script.index("set outPaths to parseOutputLines", start)
     block = script[start:end]
-    assert "exitCode is 130" in block
-    assert "RESULT:cancelled" in block
-    assert "error: anonymize failed" in block
+    assert "if exitCode is 130 then" in block
+    assert 'shellOut contains "RESULT:cancelled"' not in block
+    assert "error: anonymize failed" not in block
     cancel_at = block.index("exitCode is 130")
     dialog_at = block.index("Something went wrong:")
     assert cancel_at < dialog_at

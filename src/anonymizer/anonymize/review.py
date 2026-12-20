@@ -264,6 +264,101 @@ def resolve_surface_in_blocks(blocks: list[str], text: str) -> str | None:
     return None
 
 
+# Private-use sentinels. A rejected surface can share an ALL-CAPS token
+# with a finding that is still on; the surname pass would otherwise clip it.
+_SHIELD_RE = re.compile(r"\uE000\uE001(\d+)\uE002")
+
+
+def _span_overlaps(
+    start: int, end: int, spans: list[tuple[int, int, str]]
+) -> bool:
+    return any(start < right and left < end for left, right, _ph in spans)
+
+
+def _shield_rejected_surfaces(
+    text: str,
+    mapping: dict[str, str],
+    extra: dict[str, list[str]] | None,
+    protect: list[str],
+) -> tuple[str, list[str]]:
+    """Replace rejected cleartext with sentinels that the sweep will not eat.
+
+    Spans that already belong to an active surface are left alone so a
+    longer enabled name still wins over a shorter rejected alias.
+    """
+    if not text or not protect:
+        return text, []
+    active = (
+        _plan_redaction_spans(
+            text,
+            [
+                (ph, [original, *((extra or {}).get(ph) or [])])
+                for ph, original in mapping.items()
+            ],
+        )
+        if mapping
+        else []
+    )
+    protected = _plan_redaction_spans(text, [("__protect__", protect)])
+    kept = [
+        (start, end)
+        for start, end, _ph in protected
+        if not _span_overlaps(start, end, active)
+    ]
+    if not kept:
+        return text, []
+    pieces: list[str] = []
+    saved: list[str] = []
+    cursor = 0
+    for start, end in kept:
+        pieces.append(text[cursor:start])
+        saved.append(text[start:end])
+        pieces.append(f"\uE000\uE001{len(saved) - 1}\uE002")
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces), saved
+
+
+def _restore_shields(text: str, saved: list[str]) -> str:
+    if not saved or not text:
+        return text
+
+    def repl(match: re.Match[str]) -> str:
+        idx = int(match.group(1))
+        if 0 <= idx < len(saved):
+            return saved[idx]
+        return match.group(0)
+
+    return _SHIELD_RE.sub(repl, text)
+
+
+def _entity_map_for_active(
+    mapping: dict[str, str],
+    extra: dict[str, list[str]] | None,
+):
+    """EntityMap of enabled findings, keeping the review placeholder ids."""
+    from anonymizer.anonymize.mapping import EntityMap
+
+    entity_map = EntityMap()
+    reverse: dict[str, str] = {}
+    clears: dict[str, list[str]] = {}
+    for placeholder, original in mapping.items():
+        canonical = original or ""
+        if not canonical.strip():
+            continue
+        reverse[placeholder] = canonical
+        for alias in (extra or {}).get(placeholder) or []:
+            cleaned = (alias or "").strip()
+            if not cleaned or cleaned == canonical:
+                continue
+            bucket = clears.setdefault(placeholder, [])
+            if cleaned not in bucket:
+                bucket.append(cleaned)
+    entity_map.reverse = reverse
+    entity_map.extra_clears = clears
+    return entity_map
+
+
 def apply_mapping_to_text(
     text: str,
     mapping: dict[str, str],
@@ -277,31 +372,23 @@ def apply_mapping_to_text(
     ``extra`` lists linked aliases (inflections, first names, org short
     forms) that share a placeholder. Word-like surfaces stay on a token
     boundary. Placeholders absent from ``mapping`` are skipped.
+
+    Also runs the normal-run sweep for newline-wrapped multi-token
+    surfaces, orphan ALL-CAPS surname lines, and leftover ALL-CAPS
+    tokens of a mapped person name. Only entries in ``mapping`` are
+    redacted.
     """
     if not mapping or not text:
         return text
-    groups: list[tuple[str, list[str]]] = []
-    for placeholder, original in mapping.items():
-        surfaces = [original]
-        for alias in (extra or {}).get(placeholder) or []:
-            surfaces.append(alias)
-        groups.append((placeholder, surfaces))
-    spans = _plan_redaction_spans(text, groups)
-    if spans:
-        parts: list[str] = []
-        cursor = 0
-        for start, end, placeholder in spans:
-            parts.append(text[cursor:start])
-            if style != "remove":
-                parts.append(placeholder)
-            cursor = end
-        parts.append(text[cursor:])
-        out = "".join(parts)
-    else:
-        out = text
-    if style == "remove":
-        out = re.sub(r"[^\S\n]{2,}", " ", out)
-    return out
+    from anonymizer.anonymize.engine import apply_known_surfaces
+
+    entity_map = _entity_map_for_active(mapping, extra)
+    if not entity_map.reverse:
+        return text
+    # Only the exact string "remove" deletes. Anything else stays a tag,
+    # matching the previous review apply behaviour.
+    engine_style = "remove" if style == "remove" else "placeholder"
+    return apply_known_surfaces(text, entity_map, style=engine_style)
 
 
 def apply_mapping_to_blocks(
@@ -483,13 +570,22 @@ class ReviewSession:
             if not any(normalize_entity_text(item) == norm for item in known):
                 continue
             f.enabled = True
-            # Prefer longer/exact original if user selected different casing
-            # of the canonical surface. An alias selection must not replace it.
-            if (
+            # find_surface_spans is case-sensitive. A selected casing that
+            # is not already an exact linked surface stays visible unless
+            # we store it. Promoting a new canonical string keeps the
+            # previous exact text. An alias of a different surface does
+            # not replace the canonical string.
+            promote = (
                 normalize_entity_text(f.original) == norm
                 and len(surface) >= len(f.original)
-            ):
+                and surface != f.original
+            )
+            if surface not in known:
+                f.aliases = _clean_aliases(f.original, [*f.aliases, surface])
+            if promote:
+                prior = f.original
                 f.original = surface
+                f.aliases = _clean_aliases(surface, [*f.aliases, prior])
             f.occurrence_count = _count_linked(
                 self.original_blocks, linked_surfaces(f.original, f.aliases)
             )
@@ -517,15 +613,26 @@ class ReviewSession:
     ) -> tuple[list[str], dict[str, str]]:
         """Apply active redactions to original blocks.
 
-        Returns ``(anonymized_blocks, active_mapping)``.
+        Returns ``(anonymized_blocks, active_mapping)``. Disabled findings
+        stay in clear text, including when an enabled name shares a token
+        with them.
         """
         mapping = self.active_mapping()
-        blocks = apply_mapping_to_blocks(
-            self.original_blocks,
-            mapping,
-            style=style,
-            extra=self.active_alias_surfaces(),
-        )
+        extra = self.active_alias_surfaces()
+        protect: list[str] = []
+        for finding in self.findings:
+            if finding.enabled:
+                continue
+            protect.extend(linked_surfaces(finding.original, finding.aliases))
+        blocks: list[str] = []
+        for block in self.original_blocks:
+            shielded, saved = _shield_rejected_surfaces(
+                block, mapping, extra, protect
+            )
+            redacted = apply_mapping_to_text(
+                shielded, mapping, style=style, extra=extra
+            )
+            blocks.append(_restore_shields(redacted, saved))
         return blocks, dict(mapping)
 
 

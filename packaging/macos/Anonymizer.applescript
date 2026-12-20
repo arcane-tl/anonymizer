@@ -741,11 +741,11 @@ on processFiles(theFiles)
 	end try
 
 	if exitCode is not 0 then
-		-- 130 / RESULT:cancelled: the user closed Review or cancelled save.
-		-- Not an error, and nothing was written, so stay quiet (no stop-sign,
-		-- no "files created" dialog). A mix of written files and cancels
-		-- exits 0 from the helper and falls through to the summary below.
-		if exitCode is 130 or (shellOut contains "RESULT:cancelled" and shellOut does not contain "error: anonymize failed") then
+		-- Exit 130 means the user closed Review or cancelled save.
+		-- Nothing was written, so stay quiet. Mixed success and cancel
+		-- exits 0 and falls through to the summary. Do not sniff stderr:
+		-- a failed path can contain the cancel marker.
+		if exitCode is 130 then
 			return
 		end if
 		unhideAnonymizer()
