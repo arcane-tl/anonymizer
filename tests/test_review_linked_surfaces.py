@@ -713,3 +713,275 @@ def test_add_redaction_keeps_previous_canonical_casing():
     assert "Samille" not in anon[0]
     assert "samille" not in anon[0]
     assert "[PERSON_1]" in anon[0]
+
+
+_ORG_CAPS = "POHJOLAN PILVIPALVELUT OY"
+_ORG_TITLE = "Pohjolan Pilvipalvelut Oy"
+_ORG2_CAPS = "ETELÄ-SUOMEN LOGISTIIKKARATKAISUT OY"
+_ORG2_TITLE = "Etelä-Suomen Logistiikkaratkaisut Oy"
+_PERSON_COUNTS = {
+    "[PERSON_1]": 25,
+    "[PERSON_2]": 15,
+    "[PERSON_3]": 12,
+    "[PERSON_4]": 12,
+    "[PERSON_5]": 12,
+    "[PERSON_6]": 9,
+}
+
+
+def _org_case_session(text: str) -> ReviewSession:
+    return _session(
+        [text],
+        {"[ORG_1]": _ORG_TITLE, "[ORG_2]": _ORG2_TITLE},
+        {"[ORG_1]": [_ORG_CAPS], "[ORG_2]": [_ORG2_CAPS]},
+    )
+
+
+def test_review_all_caps_org_case_variant_active_and_rejected(tmp_path: Path):
+    """ALL-CAPS org casings are highlighted, counted, redacted, and sent to native output.
+
+    Turning the finding off puts that casing back and drops it from the
+    surface list native DOCX/PDF redaction searches.
+    """
+    text = (
+        f"{_ORG_TITLE} sopii.\n{_ORG_CAPS}\n"
+        f"Toimittaja | {_ORG2_CAPS}\nAsiakas"
+    )
+    session = _org_case_session(text)
+    org = session.get("[ORG_1]")
+    other = session.get("[ORG_2]")
+    assert org is not None and other is not None
+    assert org.aliases == [_ORG_CAPS]
+    assert org.occurrence_count == 2
+    assert other.occurrence_count == 1
+
+    span_map = finding_highlight_spans(text, [org, other])
+    assert _covered(text, _ORG_CAPS, span_map["[ORG_1]"])
+    assert _covered(text, _ORG_TITLE, span_map["[ORG_1]"])
+    assert _covered(text, _ORG2_CAPS, span_map["[ORG_2]"])
+
+    anon, active = session.apply()
+    assert anon[0].count("[ORG_1]") == 2
+    assert anon[0].count("[ORG_2]") == 1
+    _assert_forms_absent(anon[0], [_ORG_TITLE, _ORG_CAPS, _ORG2_TITLE, _ORG2_CAPS])
+    on_surfaces = surfaces_from_mapping(active, extra=session.active_alias_surfaces())
+    on_clears = {item.clear for item in on_surfaces}
+    assert {_ORG_TITLE, _ORG_CAPS, _ORG2_TITLE, _ORG2_CAPS} <= on_clears
+
+    docx_src = tmp_path / "orgs.docx"
+    docx_out = tmp_path / "orgs-out.docx"
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph(f"{_ORG_TITLE} sopii.")
+    document.add_paragraph(_ORG_CAPS)
+    document.add_paragraph(f"Toimittaja | {_ORG2_CAPS}")
+    document.add_paragraph("Asiakas")
+    document.save(docx_src)
+    write_native_redacted(
+        docx_src,
+        docx_out,
+        active,
+        extra_surfaces=session.active_alias_surfaces(),
+    )
+    native = _docx_corpus(docx_out)
+    _assert_forms_absent(native, [_ORG_TITLE, _ORG_CAPS, _ORG2_CAPS])
+
+    import pymupdf as fitz
+
+    pdf_src = tmp_path / "orgs.pdf"
+    pdf_out = tmp_path / "orgs-out.pdf"
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((72, 72), f"{_ORG_TITLE} sopii.")
+    page.insert_text((72, 96), _ORG_CAPS)
+    page.insert_text((72, 120), _ORG2_CAPS)
+    pdf.save(pdf_src)
+    pdf.close()
+    write_native_redacted(
+        pdf_src,
+        pdf_out,
+        active,
+        extra_surfaces=session.active_alias_surfaces(),
+    )
+    redacted_pdf = fitz.open(pdf_out)
+    pdf_text = redacted_pdf[0].get_text()
+    redacted_pdf.close()
+    _assert_forms_absent(pdf_text, [_ORG_TITLE, _ORG_CAPS, _ORG2_CAPS])
+
+    session.set_enabled("[ORG_1]", False)
+    kept_highlights = finding_highlight_spans(
+        text, [f for f in session.findings if f.enabled]
+    )
+    assert "[ORG_1]" not in kept_highlights
+    assert _covered(text, _ORG2_CAPS, kept_highlights["[ORG_2]"])
+    anon, active = session.apply()
+    assert _ORG_TITLE in anon[0]
+    assert _ORG_CAPS in anon[0]
+    assert _ORG2_CAPS not in anon[0]
+    assert "[ORG_1]" not in anon[0]
+    assert "[ORG_2]" in anon[0]
+    off_surfaces = surfaces_from_mapping(active, extra=session.active_alias_surfaces())
+    off_clears = {item.clear for item in off_surfaces}
+    assert _ORG_CAPS not in off_clears
+    assert _ORG_TITLE not in off_clears
+    assert _ORG2_CAPS in off_clears
+
+    rejected_docx = tmp_path / "orgs-rejected.docx"
+    write_native_redacted(
+        docx_src,
+        rejected_docx,
+        active,
+        extra_surfaces=session.active_alias_surfaces(),
+    )
+    rejected_native = _docx_corpus(rejected_docx)
+    _assert_forms_present(rejected_native, [_ORG_TITLE, _ORG_CAPS])
+    _assert_forms_absent(rejected_native, [_ORG2_CAPS])
+
+
+def test_case_variant_does_not_cross_a_token_boundary():
+    """A cased alias stays on its own tokens (``Mattila Oy``, ``Matinkylässä``)."""
+    text = (
+        "Matti Virtanen ja MATTI VIRTANEN sopivat. "
+        "Mattila Oy voittaa. Palaveri on Matinkylässä."
+    )
+    session = _session(
+        [text],
+        {"[PERSON_1]": "Matti Virtanen"},
+        {"[PERSON_1]": ["MATTI VIRTANEN", "Matti"]},
+    )
+    span_map = finding_highlight_spans(text, [session.get("[PERSON_1]")])
+    assert _covered(text, "MATTI VIRTANEN", span_map["[PERSON_1]"])
+    assert _covered(text, "Matti Virtanen", span_map["[PERSON_1]"])
+    assert not _covered(text, "Mattila", span_map["[PERSON_1]"])
+    anon, _active = session.apply()
+    assert "Matti Virtanen" not in anon[0]
+    assert "MATTI VIRTANEN" not in anon[0]
+    assert "Mattila Oy" in anon[0]
+    assert "Matinkylässä" in anon[0]
+    assert "[PERSON_1]la" not in anon[0]
+
+    session.set_enabled("[PERSON_1]", False)
+    anon, _active = session.apply()
+    assert "MATTI VIRTANEN" in anon[0]
+    assert "Mattila Oy" in anon[0]
+    assert "[PERSON_1]" not in anon[0]
+
+
+def test_engine_publishes_all_caps_org_case_variant():
+    """The engine map, not only a hand-built session, keeps the ALL-CAPS surface."""
+    blocks = [
+        "Toimittaja Pohjolan Pilvipalvelut Oy vastaa toimituksesta.",
+        "POHJOLAN PILVIPALVELUT OY\nToimittaja",
+    ]
+    cfg = AnonymizerConfig(mode="strict", lang="fi")
+    cfg.apply_mode()
+    engine_blocks, result = DocumentAnonymizer(cfg).anonymize_blocks(
+        blocks, lang_flag="fi"
+    )
+    org = next(
+        ph
+        for ph, original in result.mapping.items()
+        if original == _ORG_TITLE or _ORG_CAPS in (result.alias_surfaces.get(ph) or [])
+    )
+    surfaces = linked_surfaces(
+        result.mapping[org], result.alias_surfaces.get(org)
+    )
+    assert _ORG_TITLE in surfaces
+    assert _ORG_CAPS in surfaces
+    session = ReviewSession.from_mapping(
+        blocks,
+        result.mapping,
+        alias_surfaces=result.alias_surfaces,
+        redaction_spans=result.redaction_spans,
+    )
+    anon, _active = session.apply()
+    assert anon == engine_blocks
+    assert _ORG_CAPS not in "\n\n".join(anon)
+    assert "[ORG_" in "\n\n".join(anon)
+    finding = session.get(org)
+    assert finding is not None
+    joined = "\n\n".join(blocks)
+    spans = finding_highlight_spans(joined, [finding])[org]
+    assert _covered(joined, _ORG_CAPS, spans)
+
+
+def test_review_accept_all_matches_engine_on_fi_service_agreement(fi_names):
+    """Accept-all review matches ``--no-review`` on the Finnish service agreement.
+
+    Includes the signature block where ``--no-review`` redacts both ALL-CAPS
+    company names and a plain review sweep used to leave them in clear text.
+    """
+    blocks = fi_names["blocks"]
+    result = fi_names["result"]
+    engine_blocks = fi_names["engine_blocks"]
+    assert _ORG_CAPS in (result.alias_surfaces.get("[ORG_1]") or [])
+    assert _ORG2_CAPS in (result.alias_surfaces.get("[ORG_2]") or [])
+
+    session = ReviewSession.from_mapping(
+        blocks,
+        result.mapping,
+        alias_surfaces=result.alias_surfaces,
+        redaction_spans=result.redaction_spans,
+    )
+    anon, _active = session.apply()
+    assert anon == engine_blocks
+    text = "\n\n".join(anon)
+    assert text.count("[ORG_1]") == 6
+    assert text.count("[ORG_2]") == 6
+    assert _ORG_CAPS not in text
+    assert _ORG2_CAPS not in text
+    assert _ORG_TITLE not in text
+    assert _ORG2_TITLE not in text
+    for tag, count in _PERSON_COUNTS.items():
+        assert text.count(tag) == count
+
+    joined = "\n\n".join(blocks)
+    orgs = [session.get("[ORG_1]"), session.get("[ORG_2]")]
+    assert all(org is not None for org in orgs)
+    span_map = finding_highlight_spans(joined, orgs)
+    assert _covered(joined, _ORG_CAPS, span_map["[ORG_1]"])
+    assert _covered(joined, _ORG2_CAPS, span_map["[ORG_2]"])
+    assert session.get("[ORG_1]").occurrence_count == 6
+    assert session.get("[ORG_2]").occurrence_count == 6
+    surfaces = surfaces_from_mapping(
+        session.active_mapping(), extra=session.active_alias_surfaces()
+    )
+    clears = {item.clear for item in surfaces}
+    assert {_ORG_CAPS, _ORG2_CAPS, _ORG_TITLE, _ORG2_TITLE} <= clears
+
+    # Default review keeps spaCy proposals clear. That save still matches.
+    review_mapping = dict(result.mapping)
+    review_mapping.update(result.proposals)
+    cli_session = ReviewSession.from_mapping(
+        blocks,
+        review_mapping,
+        pre_keep_clear=list(result.proposals),
+        alias_surfaces=result.alias_surfaces,
+        redaction_spans=result.redaction_spans,
+    )
+    cli_anon, _cli_active = cli_session.apply()
+    assert cli_anon == engine_blocks
+
+    session.set_enabled("[ORG_1]", False)
+    rejected, active = session.apply()
+    rejected_text = "\n\n".join(rejected)
+    assert _ORG_CAPS in rejected_text
+    assert _ORG_TITLE in rejected_text
+    assert _ORG2_CAPS not in rejected_text
+    assert _ORG2_TITLE not in rejected_text
+    assert "[ORG_1]" not in rejected_text
+    assert rejected_text.count("[ORG_2]") == 6
+    rejected_clears = {
+        item.clear
+        for item in surfaces_from_mapping(
+            active, extra=session.active_alias_surfaces()
+        )
+    }
+    assert _ORG_CAPS not in rejected_clears
+    assert _ORG_TITLE not in rejected_clears
+    assert _ORG2_CAPS in rejected_clears
+
+    session.set_enabled("[ORG_1]", True)
+    restored, _active = session.apply()
+    assert restored == engine_blocks

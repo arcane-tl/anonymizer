@@ -81,17 +81,37 @@ class EntityMap:
     _forward: dict[tuple[str, str], str] = field(default_factory=dict)
     # placeholder -> original first-seen text
     reverse: dict[str, str] = field(default_factory=dict)
-    # placeholder -> other surfaces that must be scrubbed in the native file
+    # placeholder -> other exact surfaces that share it (inflections, short
+    # names, and case variants of the canonical string). Review and native
+    # scrub match these literally; the forward key does not, because it is
+    # casefolded.
     extra_clears: dict[str, list[str]] = field(default_factory=dict)
 
     # Optional EntityTypeRegistry for custom plugin labels
     registry: object | None = None
 
-    def get_or_assign(self, entity_type: str, text: str) -> str:
+    def get_or_assign(
+        self,
+        entity_type: str,
+        text: str,
+        *,
+        record_variant: bool = True,
+    ) -> str:
+        """Return the stable placeholder for *text*.
+
+        A later casing of the same entity reuses the placeholder. When
+        *record_variant* is set, that exact surface is kept in
+        ``extra_clears`` so a case-sensitive pass can still find it.
+        Proposal assignment passes ``record_variant=False`` so a soft hit
+        cannot attach a new casing to an entity the sweep already finished.
+        """
         label = placeholder_label(entity_type, self.registry)
         key = (label, normalize_entity_text(text))
         if key in self._forward:
-            return self._forward[key]
+            placeholder = self._forward[key]
+            if record_variant:
+                self._remember_exact_surface(placeholder, text)
+            return placeholder
         n = self._counters.get(label, 0) + 1
         self._counters[label] = n
         placeholder = f"[{label}_{n}]"
@@ -99,23 +119,49 @@ class EntityMap:
         self.reverse[placeholder] = text
         return placeholder
 
+    def lookup(self, entity_type: str, text: str) -> str | None:
+        """Placeholder already assigned to *text*, or None."""
+        label = placeholder_label(entity_type, self.registry)
+        return self._forward.get((label, normalize_entity_text(text)))
+
+    def _remember_exact_surface(self, placeholder: str, text: str) -> None:
+        """Keep a case or whitespace variant that shares *placeholder*.
+
+        The canonical string stays whatever was seen first. Review highlights,
+        occurrence counts, and native PDF/DOCX search are case-sensitive, so
+        the other exact surface has to be stored or it leaks.
+        """
+        surface = (text or "").strip()
+        if not surface or placeholder not in self.reverse:
+            return
+        canonical = (self.reverse.get(placeholder) or "").strip()
+        if not canonical or surface == canonical:
+            return
+        bucket = self.extra_clears.setdefault(placeholder, [])
+        if surface not in bucket:
+            bucket.append(surface)
+
     def bind_equivalent(
         self,
         entity_type: str,
         primary: str,
         aliases: list[str] | tuple[str, ...] | None = None,
     ) -> str:
-        """Map *aliases* to the same placeholder as *primary* (one party, many surfaces)."""
+        """Map *aliases* to the same placeholder as *primary* (one party, many surfaces).
+
+        An alias that only differs by case is still a distinct surface. It
+        shares the placeholder and is stored for the case-sensitive passes.
+        """
         ph = self.get_or_assign(entity_type, primary)
         label = placeholder_label(entity_type, self.registry)
-        primary_key = normalize_entity_text(self.reverse.get(ph, primary))
+        canonical = (self.reverse.get(ph) or primary or "").strip()
         for raw in aliases or []:
             a = (raw or "").strip()
             if not a:
                 continue
             key = (label, normalize_entity_text(a))
             self._forward[key] = ph
-            if key[1] == primary_key:
+            if a == canonical:
                 continue
             bucket = self.extra_clears.setdefault(ph, [])
             if a not in bucket:

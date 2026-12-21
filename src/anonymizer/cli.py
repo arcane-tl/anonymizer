@@ -802,6 +802,7 @@ def _run_pipeline(
                     hit_meta=getattr(result, "hit_meta", None) or {},
                     show_sources=bool(cfg.debug),
                     alias_surfaces=result.alias_surfaces,
+                    redaction_spans=result.redaction_spans,
                 )
             except SystemExit as exc:
                 # Cancel is exit 130. A text SystemExit is a real error
@@ -883,6 +884,7 @@ def _run_pipeline(
                 result.mapping,
                 pre_keep_clear=pre_keep,
                 alias_surfaces=result.alias_surfaces,
+                redaction_spans=result.redaction_spans,
             )
             apply_style = (
                 "placeholder"

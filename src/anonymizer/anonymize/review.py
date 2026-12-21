@@ -543,6 +543,9 @@ class ReviewSession:
 
     original_blocks: list[str]
     findings: list[ReviewFinding] = field(default_factory=list)
+    # Engine replacements in repaired-block coordinates:
+    # (block_index, start, end, placeholder, surface).
+    redaction_spans: list[tuple[int, int, int, str, str]] = field(default_factory=list)
     # placeholder -> finding for O(1) lookup
     _by_ph: dict[str, ReviewFinding] = field(default_factory=dict, repr=False)
 
@@ -559,13 +562,19 @@ class ReviewSession:
         hit_meta: dict[str, dict] | None = None,
         show_sources: bool = False,
         alias_surfaces: dict[str, list[str]] | None = None,
+        redaction_spans: list[tuple[int, int, int, str, str]] | None = None,
     ) -> ReviewSession:
         """Build session from engine mapping (placeholder → original surface).
 
         ``alias_surfaces`` is optional and maps a placeholder to the other
         cleartext strings that share it (person inflections, first-name-only
-        forms, ``bind_equivalent`` / org-stem short forms). Callers that only
-        have the 1-to-1 map keep the old one-surface behaviour.
+        forms, case variants, ``bind_equivalent`` / org-stem short forms).
+        Callers that only have the 1-to-1 map keep the old one-surface behaviour.
+
+        ``redaction_spans`` is the engine's own replacements. Accept-all
+        replays them so a surface that belongs to two placeholders (a city
+        that is also tagged as a location) stays on the same tag the engine
+        wrote. A rejected finding falls back to the surface sweep.
         """
         from anonymizer.anonymize.debug_log import sources_for_placeholder
 
@@ -595,7 +604,11 @@ class ReviewSession:
                     aliases=aliases,
                 )
             )
-        return cls(original_blocks=blocks, findings=findings)
+        return cls(
+            original_blocks=blocks,
+            findings=findings,
+            redaction_spans=[tuple(span) for span in (redaction_spans or [])],
+        )
 
     def get(self, placeholder: str) -> ReviewFinding | None:
         return self._by_ph.get(placeholder)
@@ -732,16 +745,72 @@ class ReviewSession:
             if finding.enabled:
                 continue
             protect.extend(linked_surfaces(finding.original, finding.aliases))
+        enabled = set(mapping)
+        # Replay only while every engine span is still enabled. A rejection
+        # falls back to the shielded surface sweep so a shared token is not
+        # clipped.
+        replay = bool(self.redaction_spans) and all(
+            span[3] in enabled for span in self.redaction_spans
+        )
+        source = self.original_blocks
+        spans_by_block: dict[int, list[tuple[int, int, str, str]]] = {}
+        if replay:
+            from anonymizer.extract.text_repair import repair_text_artifacts
+
+            source = [repair_text_artifacts(block) for block in source]
+            for block_index, start, end, placeholder, surface in self.redaction_spans:
+                spans_by_block.setdefault(block_index, []).append(
+                    (start, end, placeholder, surface)
+                )
         blocks: list[str] = []
-        for block in self.original_blocks:
+        for index, block in enumerate(source):
+            text = block
+            if replay:
+                text = _apply_redaction_spans(
+                    text, spans_by_block.get(index, []), style=style
+                )
             shielded, saved, marker = _shield_rejected_surfaces(
-                block, mapping, extra, protect
+                text, mapping, extra, protect
             )
             redacted = apply_mapping_to_text(
                 shielded, mapping, style=style, extra=extra
             )
             blocks.append(_restore_shields(redacted, saved, marker))
         return blocks, dict(mapping)
+
+
+def _apply_redaction_spans(
+    text: str,
+    spans: list[tuple[int, int, str, str]],
+    *,
+    style: str,
+) -> str:
+    """Replace engine spans whose surface still sits at the recorded offsets.
+
+    ``spans`` are ``(start, end, placeholder, surface)`` in *text*. A span
+    that does not match its surface is left for the cleartext sweep.
+    """
+    if not text or not spans:
+        return text
+    chosen: list[tuple[int, int, str]] = []
+    occupied: list[tuple[int, int]] = []
+    ordered = sorted(spans, key=lambda item: (item[0], -(item[1] - item[0])))
+    for start, end, placeholder, surface in ordered:
+        if start < 0 or end > len(text) or start >= end or not surface:
+            continue
+        if text[start:end] != surface:
+            continue
+        if any(start < right and left < end for left, right in occupied):
+            continue
+        occupied.append((start, end))
+        chosen.append((start, end, placeholder))
+    if not chosen:
+        return text
+    chars = list(text)
+    for start, end, placeholder in sorted(chosen, key=lambda item: item[0], reverse=True):
+        replacement = "" if style == "remove" else placeholder
+        chars[start:end] = list(replacement)
+    return "".join(chars)
 
 
 def parse_reject_list(
@@ -1145,6 +1214,7 @@ def interactive_review(
     hit_meta: dict[str, dict] | None = None,
     show_sources: bool = False,
     alias_surfaces: dict[str, list[str]] | None = None,
+    redaction_spans: list[tuple[int, int, int, str, str]] | None = None,
 ) -> ReviewSession:
     """Interactive review: terminal checklist or document window.
 
@@ -1166,8 +1236,11 @@ def interactive_review(
     hit_meta / show_sources
         When ``show_sources`` (debug provenance), attach detector chips to findings.
     alias_surfaces
-        Placeholder → linked cleartext (inflections, short names, org stems).
-        Omitted callers keep one surface per finding.
+        Placeholder → linked cleartext (inflections, short names, case
+        variants, org stems). Omitted callers keep one surface per finding.
+    redaction_spans
+        Engine replacements replayed on accept-all. See
+        :meth:`ReviewSession.from_mapping`.
     """
     console = console or Console(stderr=True)
     blocks = list(original_blocks or [])
@@ -1183,6 +1256,7 @@ def interactive_review(
         hit_meta=hit_meta,
         show_sources=show_sources,
         alias_surfaces=alias_surfaces,
+        redaction_spans=redaction_spans,
     )
 
     if not session.findings:

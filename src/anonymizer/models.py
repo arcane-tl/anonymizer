@@ -77,5 +77,11 @@ class AnonymizeResult:
     proposals: dict[str, str] = field(default_factory=dict)
     # placeholder → FP-log metadata for Review keep-clear instrumentation
     hit_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # placeholder → inflected surfaces that share it (native scrub)
+    # placeholder → other exact surfaces that share it (inflections, short
+    # names, case variants). Native scrub and review match these literally.
     alias_surfaces: dict[str, list[str]] = field(default_factory=dict)
+    # Spans the engine replaced, in repaired-block coordinates:
+    # (block_index, start, end, placeholder, surface). Review accept-all
+    # replays these so two types can share one surface (a city that is also
+    # a location) and still match the engine block for block.
+    redaction_spans: list[tuple[int, int, int, str, str]] = field(default_factory=list)

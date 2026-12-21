@@ -1729,6 +1729,18 @@ def _alias_surface_copy(entity_map: EntityMap) -> dict[str, list[str]]:
     }
 
 
+def _redaction_span(
+    entity_map: EntityMap,
+    hit: EntityHit,
+    block_index: int,
+) -> tuple[int, int, int, str, str] | None:
+    """One engine replacement, or None when the hit never joined the live map."""
+    placeholder = entity_map.lookup(hit.entity_type, hit.text)
+    if not placeholder or placeholder not in entity_map.reverse:
+        return None
+    return (block_index, hit.start, hit.end, placeholder, hit.text)
+
+
 def _bind_document_aliases(
     text: str,
     auto_results: list[RecognizerResult],
@@ -1789,7 +1801,9 @@ def _assign_proposal_placeholders(
         surface = text[r.start : r.end]
         if not surface.strip():
             continue
-        ph = entity_map.get_or_assign(r.entity_type, surface)
+        ph = entity_map.get_or_assign(
+            r.entity_type, surface, record_variant=False
+        )
         if ph in auto_placeholders:
             continue
         proposals[ph] = surface
@@ -2317,6 +2331,11 @@ class DocumentAnonymizer:
         anonymized, entity_map, hits = apply_stable_placeholders(
             text, auto_results, entity_map=emap, style=self.config.redact_style
         )
+        redaction_spans: list[tuple[int, int, int, str, str]] = []
+        for hit in hits:
+            span = _redaction_span(entity_map, hit, 0)
+            if span is not None:
+                redaction_spans.append(span)
         anonymized = apply_known_surfaces(
             anonymized, entity_map, style=self.config.redact_style
         )
@@ -2353,6 +2372,7 @@ class DocumentAnonymizer:
             proposals=proposals,
             hit_meta=hit_meta,
             alias_surfaces=_alias_surface_copy(entity_map),
+            redaction_spans=redaction_spans,
         )
 
     def anonymize_blocks(
@@ -2426,8 +2446,11 @@ class DocumentAnonymizer:
         out_blocks: list[str] = []
         type_counts: dict[str, int] = {}
         seen_keys: set[tuple[str, str]] = set()
+        redaction_spans: list[tuple[int, int, int, str, str]] = []
 
-        for block, (b_start, b_end) in zip(blocks_text_list, ranges, strict=True):
+        for block_index, (block, (b_start, b_end)) in enumerate(
+            zip(blocks_text_list, ranges, strict=True)
+        ):
             if not block.strip():
                 out_blocks.append(block)
                 continue
@@ -2435,6 +2458,10 @@ class DocumentAnonymizer:
             anon, entity_map, hits = apply_stable_placeholders(
                 block, local, entity_map=entity_map, style=style
             )
+            for hit in hits:
+                span = _redaction_span(entity_map, hit, block_index)
+                if span is not None:
+                    redaction_spans.append(span)
             # Repeat known surfaces (e.g. signer name on later signature pages)
             anon = apply_known_surfaces(anon, entity_map, style=style)
             out_blocks.append(anon)
@@ -2477,5 +2504,6 @@ class DocumentAnonymizer:
             proposals=proposals,
             hit_meta=hit_meta,
             alias_surfaces=_alias_surface_copy(entity_map),
+            redaction_spans=redaction_spans,
         )
         return out_blocks, summary
