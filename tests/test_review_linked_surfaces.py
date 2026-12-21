@@ -15,7 +15,14 @@ import pytest
 from typer.testing import CliRunner
 
 from anonymizer.anonymize.config import AnonymizerConfig
-from anonymizer.anonymize.engine import DocumentAnonymizer
+from anonymizer.anonymize.engine import (
+    DocumentAnonymizer,
+    _alias_surfaces_for_result,
+    _assign_proposal_placeholders,
+    apply_known_surfaces,
+    apply_stable_placeholders,
+)
+from anonymizer.anonymize.mapping import EntityMap
 from anonymizer.anonymize.review import (
     ReviewSession,
     linked_surfaces,
@@ -1091,3 +1098,137 @@ def test_rejecting_one_finding_keeps_dual_typed_placeholder():
     anon, _active = session.apply()
     assert anon[0] == "[LOCATION_1] ja ACME OY."
     assert "[CITY_1]" not in anon[0]
+
+
+def test_enabled_proposal_redacts_unseen_casings_without_leaking():
+    """A proposal keeps every casing, and only once Review turns it on.
+
+    An unseen casing of an entity the automatic sweep already accepted stays
+    off that finding. ``--no-review`` and an unchecked proposal leave every
+    proposal casing in the clear.
+    """
+    from presidio_analyzer import RecognizerResult
+
+    text = (
+        "Toimittaja Acme Oy laskuttaa. "
+        "Myöhemmin ACME Oy vahvistaa. "
+        "Ehdotus ACME OY jää näkyviin. "
+        "Northwind Traders ilmoitti. "
+        "NORTHWIND TRADERS vahvisti. "
+        "Ja northwind traders vielä."
+    )
+
+    def span(surface: str) -> RecognizerResult:
+        start = text.index(surface)
+        return RecognizerResult(
+            entity_type="ORG",
+            start=start,
+            end=start + len(surface),
+            score=0.9,
+        )
+
+    entity_map = EntityMap()
+    auto = [span("Acme Oy"), span("ACME Oy")]
+    no_review, entity_map, _hits = apply_stable_placeholders(
+        text, auto, entity_map=entity_map
+    )
+    no_review = apply_known_surfaces(no_review, entity_map)
+    auto_placeholder = next(
+        ph for ph, original in entity_map.reverse.items() if original == "Acme Oy"
+    )
+    auto_casings = list(entity_map.extra_clears.get(auto_placeholder) or [])
+    assert auto_casings == ["ACME Oy"]
+
+    proposals, proposal_casings = _assign_proposal_placeholders(
+        [
+            span("ACME OY"),
+            span("Northwind Traders"),
+            span("NORTHWIND TRADERS"),
+            span("northwind traders"),
+            span("Northwind Traders"),
+        ],
+        text,
+        entity_map,
+        set(entity_map.reverse),
+    )
+    assert list(proposals) == ["[ORG_2]"]
+    assert proposals["[ORG_2]"] == "Northwind Traders"
+    assert proposal_casings["[ORG_2]"] == [
+        "NORTHWIND TRADERS",
+        "northwind traders",
+    ]
+    assert "[ORG_2]" not in entity_map.reverse
+    assert entity_map.extra_clears.get(auto_placeholder) == ["ACME Oy"]
+    assert "ACME OY" not in (entity_map.extra_clears.get(auto_placeholder) or [])
+    assert auto_placeholder not in proposal_casings
+
+    # The live map is unchanged, so a later sweep still cannot see the proposal.
+    assert apply_known_surfaces(no_review, entity_map) == no_review
+    swept = apply_known_surfaces(text, entity_map)
+    _assert_forms_present(
+        swept, ["ACME OY", "Northwind Traders", "NORTHWIND TRADERS", "northwind traders"]
+    )
+    _assert_forms_absent(swept, ["Acme Oy", "ACME Oy"])
+    _assert_forms_present(
+        no_review,
+        ["ACME OY", "Northwind Traders", "NORTHWIND TRADERS", "northwind traders"],
+    )
+    _assert_forms_absent(no_review, ["Acme Oy", "ACME Oy"])
+
+    aliases = _alias_surfaces_for_result(entity_map, proposal_casings)
+    assert aliases[auto_placeholder] == ["ACME Oy"]
+    assert aliases["[ORG_2]"] == ["NORTHWIND TRADERS", "northwind traders"]
+    no_review_surfaces = surfaces_from_mapping(dict(entity_map.reverse), extra=aliases)
+    no_review_clears = {item.clear for item in no_review_surfaces}
+    assert "NORTHWIND TRADERS" not in no_review_clears
+    assert "northwind traders" not in no_review_clears
+    assert "Northwind Traders" not in no_review_clears
+    assert "ACME OY" not in no_review_clears
+    assert "Acme Oy" in no_review_clears
+    assert "ACME Oy" in no_review_clears
+
+    review_mapping = dict(entity_map.reverse)
+    review_mapping.update(proposals)
+    session = ReviewSession.from_mapping(
+        [text],
+        review_mapping,
+        pre_keep_clear=list(proposals),
+        alias_surfaces=aliases,
+    )
+    proposal = session.get("[ORG_2]")
+    assert proposal is not None and proposal.enabled is False
+    assert proposal.aliases == ["NORTHWIND TRADERS", "northwind traders"]
+    unchecked, _active = session.apply()
+    _assert_forms_present(
+        unchecked[0],
+        ["ACME OY", "Northwind Traders", "NORTHWIND TRADERS", "northwind traders"],
+    )
+    _assert_forms_absent(unchecked[0], ["Acme Oy", "ACME Oy"])
+    unchecked_clears = {
+        item.clear
+        for item in surfaces_from_mapping(
+            session.active_mapping(), extra=session.active_alias_surfaces()
+        )
+    }
+    assert "NORTHWIND TRADERS" not in unchecked_clears
+    assert "Northwind Traders" not in unchecked_clears
+
+    session.set_enabled("[ORG_2]", True)
+    saved, active = session.apply()
+    _assert_forms_absent(
+        saved[0],
+        [
+            "Northwind Traders",
+            "NORTHWIND TRADERS",
+            "northwind traders",
+            "Acme Oy",
+            "ACME Oy",
+        ],
+    )
+    assert "ACME OY" in saved[0]
+    assert active["[ORG_2]"] == "Northwind Traders"
+    assert "NORTHWIND TRADERS" in (session.active_alias_surfaces().get("[ORG_2]") or [])
+    assert "northwind traders" in (session.active_alias_surfaces().get("[ORG_2]") or [])
+    assert saved[0].count("[ORG_2]") == 3
+    assert auto_placeholder in active
+    assert active[auto_placeholder] == "Acme Oy"

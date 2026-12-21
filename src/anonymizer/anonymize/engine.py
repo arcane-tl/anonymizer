@@ -30,7 +30,11 @@ from anonymizer.anonymize.domain_lexicon import (
     tokens_all_domain_noise,
 )
 from anonymizer.anonymize.language import resolve_language
-from anonymizer.anonymize.mapping import EntityMap, normalize_entity_text
+from anonymizer.anonymize.mapping import (
+    EntityMap,
+    normalize_entity_text,
+    placeholder_label,
+)
 from anonymizer.anonymize.org_stems import (
     collect_stems_from_results,
     expand_org_stems_in_text,
@@ -1729,6 +1733,43 @@ def _alias_surface_copy(entity_map: EntityMap) -> dict[str, list[str]]:
     }
 
 
+def _alias_surfaces_for_result(
+    entity_map: EntityMap,
+    proposal_casings: dict[str, list[str]] | None = None,
+) -> dict[str, list[str]]:
+    """Alias surfaces published on the result.
+
+    Casings that belong only to a proposal are included under that proposal
+    placeholder. They are omitted when the placeholder is still a live
+    automatic finding, so a soft hit cannot extend an entity the sweep
+    already accepted.
+    """
+    published = _alias_surface_copy(entity_map)
+    for placeholder, clears in (proposal_casings or {}).items():
+        if placeholder in entity_map.reverse:
+            continue
+        bucket = published.setdefault(placeholder, [])
+        for clear in clears:
+            if clear and clear not in bucket:
+                bucket.append(clear)
+    return published
+
+
+def _remember_proposal_casing(
+    casings: dict[str, list[str]],
+    placeholder: str,
+    canonical: str,
+    surface: str,
+) -> None:
+    """Keep a later exact casing of a proposal that is not in the live map."""
+    variant = (surface or "").strip()
+    if not variant or variant == (canonical or "").strip():
+        return
+    bucket = casings.setdefault(placeholder, [])
+    if variant not in bucket:
+        bucket.append(variant)
+
+
 def _redaction_span(
     entity_map: EntityMap,
     hit: EntityHit,
@@ -1794,24 +1835,44 @@ def _assign_proposal_placeholders(
     text: str,
     entity_map: EntityMap,
     auto_placeholders: set[str],
-) -> dict[str, str]:
-    """Reserve placeholders for spaCy proposals; leave them out of the live map."""
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Reserve placeholders for spaCy proposals; leave them out of the live map.
+
+    Casings of one proposed surface share a placeholder. Later exact casings
+    are returned separately so Review can redact them when that proposal is
+    enabled. A casing of an entity the automatic sweep already owns is not
+    recorded and does not become its own proposal. The proposal placeholder
+    is removed from the live map, so ``--no-review`` does not redact it.
+    """
     proposals: dict[str, str] = {}
+    casings: dict[str, list[str]] = {}
+    # Survives detachment. The live forward key is popped so a soft hit
+    # cannot be swept, and a later casing would otherwise mint a new id.
+    detached: dict[tuple[str, str], str] = {}
     for r in sorted(proposal_results, key=lambda x: (x.start, x.end)):
         surface = text[r.start : r.end]
         if not surface.strip():
             continue
+        label = placeholder_label(r.entity_type, entity_map.registry)
+        key = (label, normalize_entity_text(surface))
+        if key in detached:
+            placeholder = detached[key]
+            _remember_proposal_casing(
+                casings, placeholder, proposals[placeholder], surface
+            )
+            continue
+        # Do not attach this casing to an entity the sweep already finished.
         ph = entity_map.get_or_assign(
             r.entity_type, surface, record_variant=False
         )
         if ph in auto_placeholders:
             continue
         proposals[ph] = surface
-        # Detach so apply_known_surfaces will not redact this surface
+        detached[key] = ph
+        # Detach so apply_known_surfaces will not redact this surface.
         entity_map.reverse.pop(ph, None)
-        label = ph.strip("[]").rsplit("_", 1)[0]
-        entity_map._forward.pop((label, normalize_entity_text(surface)), None)
-    return proposals
+        entity_map._forward.pop(key, None)
+    return proposals, casings
 
 
 def _build_hit_meta(
@@ -2357,7 +2418,7 @@ class DocumentAnonymizer:
             anonymized, entity_map, style=self.config.redact_style
         )
         auto_ph = set(entity_map.reverse.keys())
-        proposals = _assign_proposal_placeholders(
+        proposals, proposal_casings = _assign_proposal_placeholders(
             proposal_results, text, entity_map, auto_ph
         )
         mapping = dict(entity_map.reverse)
@@ -2388,7 +2449,9 @@ class DocumentAnonymizer:
             redact_style=self.config.redact_style,
             proposals=proposals,
             hit_meta=hit_meta,
-            alias_surfaces=_alias_surface_copy(entity_map),
+            alias_surfaces=_alias_surfaces_for_result(
+                entity_map, proposal_casings
+            ),
             redaction_spans=redaction_spans,
         )
 
@@ -2497,7 +2560,7 @@ class DocumentAnonymizer:
         ]
 
         auto_ph = set(entity_map.reverse.keys())
-        proposals = _assign_proposal_placeholders(
+        proposals, proposal_casings = _assign_proposal_placeholders(
             proposal_results, joined, entity_map, auto_ph
         )
         mapping = dict(entity_map.reverse)
@@ -2520,7 +2583,9 @@ class DocumentAnonymizer:
             redact_style=style,
             proposals=proposals,
             hit_meta=hit_meta,
-            alias_surfaces=_alias_surface_copy(entity_map),
+            alias_surfaces=_alias_surfaces_for_result(
+                entity_map, proposal_casings
+            ),
             redaction_spans=redaction_spans,
         )
         return out_blocks, summary
