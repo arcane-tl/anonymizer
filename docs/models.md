@@ -196,7 +196,7 @@ FinBERT does **not** run the spaCy POS filters. A single-token common Finnish wo
 
 ### Comparison corpus
 
-These nine files are the 1.5.2 and 1.5.3 comparison set. Do not treat them as extra recognizer rules. A `--no-review` run reports 183 unique placeholders and 570 mentions, the same counts as 1.5.2.
+These nine files are the 1.5.2 and 1.5.3 comparison set. Do not treat them as extra recognizer rules. In 1.5.3 a `--no-review` run reports 183 unique placeholders and 567 mentions. 1.5.2 reported 570. The three fewer mentions are in `nd_contract_manual.pdf`, where a name no longer matches inside a longer word, so `State Auditor` stays readable.
 
 | Path | Role |
 |------|------|
