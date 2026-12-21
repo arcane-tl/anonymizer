@@ -16,7 +16,10 @@ from anonymizer.anonymize.mapping import (
     normalize_entity_text,
     placeholder_label,
 )
-from anonymizer.anonymize.surfaces import find_surface_spans
+from anonymizer.anonymize.surfaces import (
+    find_surface_spans,
+    span_matches_surface_edges,
+)
 
 # Same status a process gets from SIGINT. Wrappers and GUIs must treat this
 # as "the user cancelled", not as a failed anonymize.
@@ -298,7 +301,13 @@ def _flexible_spans(text: str, surfaces: Iterable[str]) -> list[tuple[int, int]]
         pattern = _flexible_token_pattern(surface)
         if pattern is None:
             continue
-        found.extend((match.start(), match.end()) for match in pattern.finditer(text))
+        found.extend(
+            (match.start(), match.end())
+            for match in pattern.finditer(text)
+            if span_matches_surface_edges(
+                text, match.start(), match.end(), surface
+            )
+        )
     return found
 
 
@@ -571,10 +580,12 @@ class ReviewSession:
         forms, case variants, ``bind_equivalent`` / org-stem short forms).
         Callers that only have the 1-to-1 map keep the old one-surface behaviour.
 
-        ``redaction_spans`` is the engine's own replacements. Accept-all
-        replays them so a surface that belongs to two placeholders (a city
-        that is also tagged as a location) stays on the same tag the engine
-        wrote. A rejected finding falls back to the surface sweep.
+        ``redaction_spans`` is the engine's own replacements. Spans for
+        findings the user kept are replayed, so a surface that belongs to
+        two placeholders (a city that is also tagged as a location) stays
+        on the tag the engine wrote. A span is left to the surface sweep
+        when its finding was rejected, when it overlaps a rejected surface,
+        or when a longer enabled surface covers it.
         """
         from anonymizer.anonymize.debug_log import sources_for_placeholder
 
@@ -746,28 +757,36 @@ class ReviewSession:
                 continue
             protect.extend(linked_surfaces(finding.original, finding.aliases))
         enabled = set(mapping)
-        # Replay only while every engine span is still enabled. A rejection
-        # falls back to the shielded surface sweep so a shared token is not
-        # clipped.
-        replay = bool(self.redaction_spans) and all(
-            span[3] in enabled for span in self.redaction_spans
-        )
+        # Replay spans of findings the user kept. A longer enabled surface
+        # (exact, or wrapped across a newline) wins over the shorter engine
+        # span, and a span that sits on a rejected surface is not painted.
+        # Turning one finding off does not drop the other spans.
+        kept_spans = [span for span in self.redaction_spans if span[3] in enabled]
         source = self.original_blocks
         spans_by_block: dict[int, list[tuple[int, int, str, str]]] = {}
-        if replay:
+        if kept_spans:
             from anonymizer.extract.text_repair import repair_text_artifacts
 
             source = [repair_text_artifacts(block) for block in source]
-            for block_index, start, end, placeholder, surface in self.redaction_spans:
+            for block_index, start, end, placeholder, surface in kept_spans:
                 spans_by_block.setdefault(block_index, []).append(
                     (start, end, placeholder, surface)
                 )
+        enabled_surfaces = _enabled_cleartext(mapping, extra)
         blocks: list[str] = []
         for index, block in enumerate(source):
             text = block
-            if replay:
+            pending = spans_by_block.get(index)
+            if pending:
                 text = _apply_redaction_spans(
-                    text, spans_by_block.get(index, []), style=style
+                    text,
+                    _select_replay_spans(
+                        text,
+                        pending,
+                        enabled_surfaces=enabled_surfaces,
+                        protect=protect,
+                    ),
+                    style=style,
                 )
             shielded, saved, marker = _shield_rejected_surfaces(
                 text, mapping, extra, protect
@@ -777,6 +796,80 @@ class ReviewSession:
             )
             blocks.append(_restore_shields(redacted, saved, marker))
         return blocks, dict(mapping)
+
+
+def _enabled_cleartext(
+    mapping: dict[str, str],
+    extra: dict[str, list[str]] | None,
+) -> list[str]:
+    """Canonical strings and aliases for findings that are still on."""
+    surfaces: list[str] = []
+    for placeholder, original in mapping.items():
+        surfaces.append(original)
+        surfaces.extend((extra or {}).get(placeholder) or [])
+    return surfaces
+
+
+def _collect_surface_spans(text: str, surfaces: Iterable[str]) -> list[tuple[int, int]]:
+    """Every exact and flexible-newline hit, overlaps included.
+
+    A non-overlapping plan would drop a longer surface that loses a tie to
+    a neighbor and still covers the engine span.
+    """
+    found: list[tuple[int, int]] = []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for raw in surfaces:
+        for form in _search_forms((raw or "").strip()):
+            if not form or form in seen:
+                continue
+            seen.add(form)
+            cleaned.append(form)
+            found.extend(find_surface_spans(text, form))
+    found.extend(_flexible_spans(text, cleaned))
+    return found
+
+
+def _span_overlaps_region(start: int, end: int, left: int, right: int) -> bool:
+    return start < right and left < end
+
+
+def _select_replay_spans(
+    text: str,
+    spans: list[tuple[int, int, str, str]],
+    *,
+    enabled_surfaces: list[str],
+    protect: list[str],
+) -> list[tuple[int, int, str, str]]:
+    """Engine spans that win longest-first on *text*.
+
+    ``spans`` are already limited to findings the user kept. A shorter span
+    under a longer enabled surface (the exact string, or the same tokens
+    with a newline between them) is left for the sweep, so ``Matti Virtanen``
+    is not clipped to ``Matti [PERSON_1]``. The engine placeholder stays
+    when nothing longer covers it, including a same-length tie. A span that
+    overlaps a rejected surface is left for the shielded sweep too.
+    """
+    if not text or not spans:
+        return []
+    longer = _collect_surface_spans(text, enabled_surfaces)
+    rejected = _collect_surface_spans(text, protect) if protect else []
+    chosen: list[tuple[int, int, str, str]] = []
+    for start, end, placeholder, surface in spans:
+        if start < 0 or end > len(text) or start >= end:
+            continue
+        width = end - start
+        if any(
+            _span_overlaps_region(start, end, left, right) and (right - left) > width
+            for left, right in longer
+        ):
+            continue
+        if any(
+            _span_overlaps_region(start, end, left, right) for left, right in rejected
+        ):
+            continue
+        chosen.append((start, end, placeholder, surface))
+    return chosen
 
 
 def _apply_redaction_spans(

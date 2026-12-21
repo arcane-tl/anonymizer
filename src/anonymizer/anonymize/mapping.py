@@ -46,6 +46,16 @@ def normalize_entity_text(text: str) -> str:
     return _WS_RE.sub(" ", text.strip()).casefold()
 
 
+def _stored_surface(text: str) -> str:
+    """Cleartext as stored and compared: surrounding whitespace removed.
+
+    The forward key folds case and collapses internal whitespace. The
+    canonical string and a later variant are only stripped, so the two
+    comparisons see the same text.
+    """
+    return (text or "").strip()
+
+
 def placeholder_label(
     entity_type: str,
     registry: object | None = None,
@@ -116,7 +126,7 @@ class EntityMap:
         self._counters[label] = n
         placeholder = f"[{label}_{n}]"
         self._forward[key] = placeholder
-        self.reverse[placeholder] = text
+        self.reverse[placeholder] = _stored_surface(text)
         return placeholder
 
     def lookup(self, entity_type: str, text: str) -> str | None:
@@ -131,10 +141,10 @@ class EntityMap:
         occurrence counts, and native PDF/DOCX search are case-sensitive, so
         the other exact surface has to be stored or it leaks.
         """
-        surface = (text or "").strip()
+        surface = _stored_surface(text)
         if not surface or placeholder not in self.reverse:
             return
-        canonical = (self.reverse.get(placeholder) or "").strip()
+        canonical = _stored_surface(self.reverse.get(placeholder) or "")
         if not canonical or surface == canonical:
             return
         bucket = self.extra_clears.setdefault(placeholder, [])
@@ -154,9 +164,9 @@ class EntityMap:
         """
         ph = self.get_or_assign(entity_type, primary)
         label = placeholder_label(entity_type, self.registry)
-        canonical = (self.reverse.get(ph) or primary or "").strip()
+        canonical = _stored_surface(self.reverse.get(ph) or primary or "")
         for raw in aliases or []:
-            a = (raw or "").strip()
+            a = _stored_surface(raw or "")
             if not a:
                 continue
             key = (label, normalize_entity_text(a))

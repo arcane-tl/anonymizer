@@ -2015,7 +2015,10 @@ def apply_known_surfaces(
         ((placeholder, original) for placeholder, original in entity_map.reverse.items()),
         key=lambda kv: (-len(kv[1]), kv[0]),
     )
-    from anonymizer.anonymize.surfaces import replace_surface_form
+    from anonymizer.anonymize.surfaces import (
+        replace_surface_form,
+        span_matches_surface_edges,
+    )
 
     out = text
     for placeholder, original in combined:
@@ -2026,7 +2029,21 @@ def apply_known_surfaces(
             out = replace_surface_form(out, form, replacement)
         flex = _flexible_token_pattern(original)
         if flex is not None and flex.search(out):
-            out = flex.sub(replacement, out)
+            edge_form = original.strip()
+
+            def _flex_repl(
+                match: re.Match[str],
+                source: str = out,
+                form: str = edge_form,
+                repl: str = replacement,
+            ) -> str:
+                if span_matches_surface_edges(
+                    source, match.start(), match.end(), form
+                ):
+                    return repl
+                return match.group(0)
+
+            out = flex.sub(_flex_repl, out)
 
     # Orphan surname line: sole ALL-CAPS token equals last token of a mapped name
     orphan_lines = re.compile(

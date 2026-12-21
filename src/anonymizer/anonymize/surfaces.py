@@ -173,10 +173,12 @@ def _url_wrap_variants(text: str) -> list[str]:
 
 
 def is_bounded_word_form(form: str) -> bool:
-    """True when *form* is a single word that must not match inside a longer one.
+    """True when *form* is one word that must not match inside a longer word.
 
-    Emails, URLs, numbers, and multi-token spans keep ordinary substring
-    search. A name inflection (``Matti``, ``Matille``, ``José``) does not.
+    Emails, URLs, and numbers keep ordinary substring search. A name
+    inflection (``Matti``, ``Matille``, ``José``) does not. Multi-word
+    forms are not single words, because native PDF search relies on that.
+    :func:`find_surface_spans` bounds their word-character edges instead.
     """
     if not form or any(ch.isspace() for ch in form):
         return False
@@ -196,6 +198,24 @@ def _binds_token_edge(ch: str) -> bool:
     return ch.isalpha() or ch.isdigit() or ch in "'\u2019-"
 
 
+def _surface_edge_bounds(form: str) -> tuple[bool, bool]:
+    """Whether the left and right edges of *form* must be token boundaries.
+
+    A single word is bounded on both edges, or on neither (an email, a
+    number). A multi-word surface is bounded only on an edge that is itself
+    a word character, so ``ACME OY`` does not match inside ``ACME OYJ``
+    while ``ACME OY.`` and ``(ACME OY)`` still match. A surface that already
+    ends in punctuation is not bounded on that edge.
+    """
+    if not form:
+        return False, False
+    if is_bounded_word_form(form):
+        return True, True
+    if not any(ch.isspace() for ch in form):
+        return False, False
+    return _binds_token_edge(form[0]), _binds_token_edge(form[-1])
+
+
 def span_is_token_bounded(text: str, start: int, end: int) -> bool:
     """True when ``text[start:end]`` is not touching a word character."""
     if start < 0 or end > len(text) or start >= end:
@@ -207,15 +227,33 @@ def span_is_token_bounded(text: str, start: int, end: int) -> bool:
     return True
 
 
+def span_matches_surface_edges(text: str, start: int, end: int, form: str) -> bool:
+    """True when ``text[start:end]`` respects the token edges of *form*."""
+    left, right = _surface_edge_bounds(form)
+    if not left and not right:
+        return True
+    if left and right:
+        return span_is_token_bounded(text, start, end)
+    if start < 0 or end > len(text) or start >= end:
+        return False
+    if left and start > 0 and _binds_token_edge(text[start - 1]):
+        return False
+    if right and end < len(text) and _binds_token_edge(text[end]):
+        return False
+    return True
+
+
 def find_surface_spans(text: str, form: str) -> list[tuple[int, int]]:
     """Non-overlapping matches of *form* in *text*.
 
-    Word-like forms must sit on a token boundary. Other forms match as
-    substrings, same as before.
+    Word-like forms must sit on a token boundary. A multi-word form is
+    bounded on each edge that is a word character, so ``ACME OY`` does not
+    match inside ``ACME OYJ``. Punctuation-terminated edges stay substring
+    matches, and punctuation next to a word-ended surface (``ACME OY.``,
+    ``(ACME OY)``) still counts as a boundary.
     """
     if not form or not text:
         return []
-    bounded = is_bounded_word_form(form)
     spans: list[tuple[int, int]] = []
     start = 0
     width = len(form)
@@ -224,7 +262,7 @@ def find_surface_spans(text: str, form: str) -> list[tuple[int, int]]:
         if found < 0:
             break
         end = found + width
-        if not bounded or span_is_token_bounded(text, found, end):
+        if span_matches_surface_edges(text, found, end, form):
             spans.append((found, end))
             start = end
         else:

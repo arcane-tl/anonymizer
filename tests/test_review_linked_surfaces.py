@@ -23,6 +23,7 @@ from anonymizer.anonymize.review import (
 from anonymizer.anonymize.surfaces import (
     find_surface_spans,
     form_in_text,
+    replace_surface_form,
     surfaces_from_mapping,
 )
 from anonymizer.cli import _preprocess_argv, app
@@ -985,3 +986,108 @@ def test_review_accept_all_matches_engine_on_fi_service_agreement(fi_names):
     session.set_enabled("[ORG_1]", True)
     restored, _active = session.apply()
     assert restored == engine_blocks
+
+
+def test_accept_all_longer_manual_redaction_wraps_engine_span():
+    """A longer added name covers the engine span inside it.
+
+    Painting ``Virtanen`` first would leave ``Matti`` in the clear, including
+    when the given name sits on the previous line.
+    """
+    text = "Sopimus Matti Virtanen kanssa.\nMatti\nVirtanen allekirjoittaa."
+    first = text.index("Virtanen")
+    second = text.index("Virtanen", first + 1)
+    width = len("Virtanen")
+    session = ReviewSession.from_mapping(
+        [text],
+        {"[PERSON_1]": "Virtanen"},
+        redaction_spans=[
+            (0, first, first + width, "[PERSON_1]", "Virtanen"),
+            (0, second, second + width, "[PERSON_1]", "Virtanen"),
+        ],
+    )
+    added = session.add_redaction("Matti Virtanen", "PERSON")
+    assert added.placeholder == "[PERSON_2]"
+    anon, _active = session.apply()
+    assert anon[0] == "Sopimus [PERSON_2] kanssa.\n[PERSON_2] allekirjoittaa."
+    assert "Matti" not in anon[0]
+    assert "Virtanen" not in anon[0]
+
+
+def test_accept_all_enabled_proposal_wraps_engine_span():
+    """Enabling a longer proposal redacts the tokens around the engine span."""
+    text = "Toimittaja Acme Consulting Oy laskuttaa."
+    start = text.index("Acme")
+    session = ReviewSession.from_mapping(
+        [text],
+        {"[ORG_1]": "Acme", "[ORG_2]": "Acme Consulting Oy"},
+        pre_keep_clear=["[ORG_2]"],
+        redaction_spans=[(0, start, start + len("Acme"), "[ORG_1]", "Acme")],
+    )
+    proposal = session.get("[ORG_2]")
+    assert proposal is not None and proposal.enabled is False
+    session.set_enabled("[ORG_2]", True)
+    anon, _active = session.apply()
+    assert anon[0] == "Toimittaja [ORG_2] laskuttaa."
+    assert "Acme" not in anon[0]
+    assert "Consulting" not in anon[0]
+    assert "Oy" not in anon[0]
+
+
+def test_multiword_surface_keeps_token_edges():
+    """``ACME OY`` must not match inside ``ACME OYJ``.
+
+    A following period or wrapping parentheses is still that surface. A
+    surface that already ends in punctuation keeps the following letter.
+    """
+    text = "ACME OYJ toimittaa. ACME OY laskuttaa. Katso ACME OY. Ja (ACME OY) myös."
+    hits = [text[start:end] for start, end in find_surface_spans(text, "ACME OY")]
+    assert hits == ["ACME OY", "ACME OY", "ACME OY"]
+    replaced = replace_surface_form(text, "ACME OY", "[ORG_1]")
+    assert replaced.startswith("ACME OYJ")
+    assert "[ORG_1]J" not in replaced
+    assert replaced.count("[ORG_1]") == 3
+    assert find_surface_spans("ACME OY.J", "ACME OY.") == [(0, len("ACME OY."))]
+    assert replace_surface_form("ACME OY.J", "ACME OY.", "[ORG_1]") == "[ORG_1]J"
+
+    session = _session(
+        [text],
+        {"[ORG_1]": "Acme Oy"},
+        {"[ORG_1]": ["ACME OY"]},
+    )
+    anon, _active = session.apply()
+    assert anon[0].startswith("ACME OYJ")
+    assert "[ORG_1]J" not in anon[0]
+    assert anon[0].count("[ORG_1]") == 3
+    assert "ACME OY" not in anon[0].replace("ACME OYJ", "")
+
+
+def test_rejecting_one_finding_keeps_dual_typed_placeholder():
+    """Rejecting an unrelated finding must not retarget a kept dual-typed span.
+
+    ``Helsinki`` is both ``[LOCATION_1]`` and ``[CITY_1]``. The engine wrote
+    the location tag. Dropping every span because ``ACME OY`` was rejected
+    would let the sweep switch the word to the city tag.
+    """
+    text = "Helsinki ja ACME OY."
+    city = text.index("Helsinki")
+    org = text.index("ACME OY")
+    session = ReviewSession.from_mapping(
+        [text],
+        {
+            "[CITY_1]": "Helsinki",
+            "[LOCATION_1]": "Helsinki",
+            "[ORG_1]": "ACME OY",
+        },
+        redaction_spans=[
+            (0, city, city + len("Helsinki"), "[LOCATION_1]", "Helsinki"),
+            (0, org, org + len("ACME OY"), "[ORG_1]", "ACME OY"),
+        ],
+    )
+    anon, _active = session.apply()
+    assert anon[0] == "[LOCATION_1] ja [ORG_1]."
+
+    session.set_enabled("[ORG_1]", False)
+    anon, _active = session.apply()
+    assert anon[0] == "[LOCATION_1] ja ACME OY."
+    assert "[CITY_1]" not in anon[0]
